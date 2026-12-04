@@ -72,7 +72,7 @@ const levelOf = (v) => { const m = String(v || '').match(/[MS](\d)/); return m ?
 export function packageDesignLevel(ctx) { return levelOf(criterionValue(ctx, 'Giao diện thiết kế theo yêu cầu')); }
 
 /**
- * Giá gói. Gói có khoảng giá (HERO 6: 15–30 tr, HERO 7: 30–45 tr, HERO 8: 45–60 tr) được đặt theo độ phức tạp
+ * Giá gói. Gói có khoảng giá (12/2026: HERO 6: 21–40 tr, HERO 7: 42–60 tr, HERO 8: 63–80 tr) được đặt theo độ phức tạp
  * của web mẫu (gói từ mức may đo cần trở lên): fraction 0 → giá thấp nhất, 1 → cao nhất. Enterprise → giá cao nhất của HERO 8.
  * hint = { level, fraction, enterprise } (từ đánh giá độ phức tạp), không có → giá thấp nhất.
  */
@@ -134,7 +134,9 @@ export function coverage(catalog, packagesData, ctx, feature, qty) {
   for (const spec of feature.criteria) {
     const [title, mustContain] = spec.split('=');
     const v = criterionValue(ctx, title);
-    if (v === undefined || v === null || v === '' || v === '✕') return { status: 'not_included', note: v === '✕' ? `Gói không có "${title}"` : `Dòng gói không có tiêu chí "${title}"` };
+    if (v === undefined || v === null || v === '') return { status: 'not_included', note: `Dòng gói không có tiêu chí "${title}"` };
+    // "✕" hoặc có điều kiện như "✕ (mặc định không có) ✓ (khi DN mở TK BIDV)" (Giỏ hàng ZERO 1) → mặc định không có
+    if (v.startsWith('✕')) return { status: 'not_included', note: v === '✕' ? `Gói không có "${title}"` : `"${title}" của gói: ${v}` };
     if (mustContain && !v.includes(mustContain)) return { status: 'not_included', note: `"${title}" của gói là ${v}` };
     if (/₫/.test(v) && !/miễn phí/i.test(v)) {
       const ad = addons.find((a) => a.code === feature.addon_if_paid);

@@ -1,6 +1,6 @@
 {
   "source": "https://www.matbao.ws",
-  "captured_at": "2026-11-05T14:08:11.776Z",
+  "captured_at": "2026-12-03T13:13:10.831Z",
   "note": "Giá niêm yết công khai trên matbao.ws tại thời điểm đồng bộ, chưa gồm VAT. Đây là bảng giá bán (đã gồm lợi nhuận), dùng cho chế độ tính giá theo bảng giá bán.",
   "addons": [
     {
@@ -26,6 +26,78 @@
       "unit": "lần",
       "recurring": null,
       "source": "#18 bảng so sánh ZERO"
+    },
+    {
+      "code": "ADD_EMAIL_1",
+      "name": "Mua thêm email tự động – Mail 1: 1.000 email/tháng (12.000/năm)",
+      "price": 2000000,
+      "unit": "năm",
+      "recurring": "yearly",
+      "source": "Bảng \"Mua thêm mail\" trang chi tiết gói"
+    },
+    {
+      "code": "ADD_EMAIL_2",
+      "name": "Mua thêm email tự động – Mail 2: 1.500 email/tháng (18.000/năm)",
+      "price": 2500000,
+      "unit": "năm",
+      "recurring": "yearly",
+      "source": "Bảng \"Mua thêm mail\" trang chi tiết gói"
+    },
+    {
+      "code": "ADD_EMAIL_3",
+      "name": "Mua thêm email tự động – Mail 3: 2.000 email/tháng (24.000/năm)",
+      "price": 3000000,
+      "unit": "năm",
+      "recurring": "yearly",
+      "source": "Bảng \"Mua thêm mail\" trang chi tiết gói"
+    },
+    {
+      "code": "ADD_EMAIL_4",
+      "name": "Mua thêm email tự động – Mail 4: 2.500 email/tháng (30.000/năm)",
+      "price": 3500000,
+      "unit": "năm",
+      "recurring": "yearly",
+      "source": "Bảng \"Mua thêm mail\" trang chi tiết gói"
+    },
+    {
+      "code": "ADD_EMAIL_5",
+      "name": "Mua thêm email tự động – Mail 5: 3.000 email/tháng (36.000/năm)",
+      "price": 4000000,
+      "unit": "năm",
+      "recurring": "yearly",
+      "source": "Bảng \"Mua thêm mail\" trang chi tiết gói"
+    },
+    {
+      "code": "ADD_EMAIL_6",
+      "name": "Mua thêm email tự động – Mail 6: 3.500 email/tháng (42.000/năm)",
+      "price": 4500000,
+      "unit": "năm",
+      "recurring": "yearly",
+      "source": "Bảng \"Mua thêm mail\" trang chi tiết gói"
+    },
+    {
+      "code": "ADD_EMAIL_7",
+      "name": "Mua thêm email tự động – Mail 7: 4.000 email/tháng (48.000/năm)",
+      "price": 5000000,
+      "unit": "năm",
+      "recurring": "yearly",
+      "source": "Bảng \"Mua thêm mail\" trang chi tiết gói"
+    },
+    {
+      "code": "ADD_EMAIL_8",
+      "name": "Mua thêm email tự động – Mail 8: 4.500 email/tháng (54.000/năm)",
+      "price": 5500000,
+      "unit": "năm",
+      "recurring": "yearly",
+      "source": "Bảng \"Mua thêm mail\" trang chi tiết gói"
+    },
+    {
+      "code": "ADD_EMAIL_9",
+      "name": "Mua thêm email tự động – Mail 9: 5.000 email/tháng (60.000/năm)",
+      "price": 6000000,
+      "unit": "năm",
+      "recurring": "yearly",
+      "source": "Bảng \"Mua thêm mail\" trang chi tiết gói"
     }
   ],
   "lines": [
@@ -37,30 +109,36 @@
       "packages": [
         {
           "code": "ZERO 1",
-          "name": "KHỞI ĐẦU",
-          "tagline": null,
+          "name": "TIÊU CHUẨN",
+          "tagline": "Thay logo, màu sắc, sản phẩm, banner",
           "price": {
-            "min": 1000000,
-            "max": 1000000
+            "min": 2000000,
+            "max": 2000000
           },
-          "renewal_per_year": 500000,
-          "hosting": "0.5 GB",
+          "renewal_per_year": 1200000,
+          "renewal": {
+            "amount": 1200000,
+            "period": "year",
+            "from": false
+          },
+          "hosting": "1.2 GB",
           "products": "30 SP/DV",
           "posts": "100 bài viết",
-          "need": "Khởi đầu với chi phí thấp nhất để có ngay trang web chuẩn giới thiệu sản phẩm & dịch vụ.",
+          "news_units": "130 đơn vị tin",
+          "need": "Web giới thiệu, doanh nghiệp mới, bán hàng quy mô nhỏ",
           "highlights": [
             "Tặng tên miền miễn phí biz.vn hoặc id.vn",
-            "Đã bao gồm hosting 0.5 GB không giới hạn băng thông",
+            "Đã bao gồm hosting 1.2 GB không giới hạn băng thông",
             "Đưa lên đến 30 sản phẩm, dịch vụ bán hàng",
             "100 bài viết tin tức xây dựng thương hiệu",
             "Miễn phí nhập liệu sản phẩm từ Shopee, TikTok Shop, Lazada",
             "Miễn phí nhập liệu từ web cũ, Excel, Drive, Zalo"
           ],
           "features": {
-            "1": "1.000.000₫",
-            "2": "500.000₫",
+            "1": "2.000.000₫",
+            "2": "1.200.000₫",
             "3": "Xem chi tiết",
-            "4": "0.5 GB",
+            "4": "1.2 GB",
             "5": "Không giới hạn",
             "6": "30",
             "7": "100",
@@ -72,7 +150,7 @@
             "13": "Miễn phí",
             "14": "Miễn phí",
             "15": "Miễn phí",
-            "16": "100",
+            "16": "30",
             "17": "100",
             "18": "500.000₫",
             "19": "Miễn phí",
@@ -94,7 +172,7 @@
             "35": "✓",
             "36": "✓",
             "37": "✓",
-            "38": "✕",
+            "38": "✕ (mặc định không có) ✓ (khi DN mở TK BIDV)",
             "39": "✓",
             "40": "50",
             "41": "✓",
@@ -119,35 +197,49 @@
             "60": "✓",
             "61": "Tiếng Việt",
             "62": "Video | Bài viết",
-            "63": "✕"
+            "63": "✕",
+            "64": "✓",
+            "65": "Theo mẫu gốc",
+            "66": "✕",
+            "67": "✕",
+            "68": "✕",
+            "69": "✕",
+            "70": "✕",
+            "71": "✕"
           }
         },
         {
           "code": "ZERO 2",
-          "name": "KIẾN TẠO",
-          "tagline": null,
+          "name": "TIÊU CHUẨN",
+          "tagline": "Thay logo, màu sắc, sản phẩm, banner",
           "price": {
-            "min": 1500000,
-            "max": 1500000
+            "min": 2500000,
+            "max": 2500000
           },
-          "renewal_per_year": 1000000,
-          "hosting": "1.0 GB",
+          "renewal_per_year": 1400000,
+          "renewal": {
+            "amount": 1400000,
+            "period": "year",
+            "from": false
+          },
+          "hosting": "1.4 GB",
           "products": "60 SP/DV",
           "posts": "150 bài viết",
-          "need": "Cần có giỏ hàng, quản lý danh mục sản phẩm và blog tin tức để chốt đơn bán lẻ hiệu quả.",
+          "news_units": "210 đơn vị tin",
+          "need": "Web giới thiệu, doanh nghiệp mới, bán hàng quy mô nhỏ",
           "highlights": [
             "Đầy đủ tính năng gói ZERO 1",
-            "Hosting 1.0 GB lưu trữ gấp đôi",
+            "Hosting 1.4 GB lưu trữ tốc độ cao",
             "Đưa lên đến 60 sản phẩm & 150 bài viết tin tức",
             "Có Giỏ hàng mua sắm & Đơn đặt hàng tự động",
             "Quản lý danh mục sản phẩm, phân loại SKU",
             "Quản trị trang Tin tức / Blog chuẩn SEO"
           ],
           "features": {
-            "1": "1.500.000₫",
-            "2": "1.000.000₫",
+            "1": "2.500.000₫",
+            "2": "1.400.000₫",
             "3": "Xem chi tiết",
-            "4": "1 GB",
+            "4": "1.4 GB",
             "5": "Không giới hạn",
             "6": "60",
             "7": "150",
@@ -159,7 +251,7 @@
             "13": "Miễn phí",
             "14": "Miễn phí",
             "15": "Miễn phí",
-            "16": "150",
+            "16": "60",
             "17": "150",
             "18": "500.000₫",
             "19": "Miễn phí",
@@ -206,35 +298,49 @@
             "60": "✓",
             "61": "Tiếng Việt",
             "62": "Video | Bài viết",
-            "63": "✕"
+            "63": "✕",
+            "64": "✓",
+            "65": "Theo mẫu gốc",
+            "66": "✕",
+            "67": "✕",
+            "68": "✕",
+            "69": "✕",
+            "70": "✕",
+            "71": "✕"
           }
         },
         {
           "code": "ZERO 3",
-          "name": "BÁN LẺ",
-          "tagline": null,
+          "name": "TIÊU CHUẨN",
+          "tagline": "Thay logo, màu sắc, sản phẩm, banner",
           "price": {
-            "min": 2000000,
-            "max": 2000000
+            "min": 3000000,
+            "max": 3000000
           },
-          "renewal_per_year": 1500000,
-          "hosting": "1.5 GB",
+          "renewal_per_year": 1600000,
+          "renewal": {
+            "amount": 1600000,
+            "period": "year",
+            "from": false
+          },
+          "hosting": "1.6 GB",
           "products": "90 SP/DV",
           "posts": "200 bài viết",
-          "need": "Mở rộng quy mô sản phẩm, thêm banner & logo thiết kế chuyên nghiệp để tăng uy tín thương hiệu.",
+          "news_units": "290 đơn vị tin",
+          "need": "Web giới thiệu, doanh nghiệp mới, bán hàng quy mô nhỏ",
           "highlights": [
             "Đầy đủ tính năng gói ZERO 2",
-            "Hosting 1.5 GB lưu trữ thoải mái",
+            "Hosting 1.6 GB lưu trữ thoải mái",
             "Đưa lên đến 90 sản phẩm & 200 bài viết",
             "Sáng tạo 2 banner hình ảnh & hiệu ứng bắt mắt",
             "Sáng tạo 2 mẫu logo nhận diện thương hiệu",
             "Email thông báo đơn hàng: 100 đơn/tháng"
           ],
           "features": {
-            "1": "2.000.000₫",
-            "2": "1.500.000₫",
+            "1": "3.000.000₫",
+            "2": "1.600.000₫",
             "3": "Xem chi tiết",
-            "4": "1.5 GB",
+            "4": "1.6 GB",
             "5": "Không giới hạn",
             "6": "90",
             "7": "200",
@@ -246,7 +352,7 @@
             "13": "Miễn phí",
             "14": "Miễn phí",
             "15": "Miễn phí",
-            "16": "200",
+            "16": "90",
             "17": "200",
             "18": "500.000₫",
             "19": "Miễn phí",
@@ -293,35 +399,49 @@
             "60": "✓",
             "61": "Tiếng Việt",
             "62": "Video | Bài viết",
-            "63": "✕"
+            "63": "✕",
+            "64": "✓",
+            "65": "Theo mẫu gốc",
+            "66": "✕",
+            "67": "✕",
+            "68": "✕",
+            "69": "✕",
+            "70": "✕",
+            "71": "✕"
           }
         },
         {
           "code": "ZERO 4",
-          "name": "KHỞI NGHIỆP",
-          "tagline": null,
+          "name": "TIÊU CHUẨN",
+          "tagline": "Thay logo, màu sắc, sản phẩm, banner",
           "price": {
-            "min": 2500000,
-            "max": 2500000
+            "min": 3500000,
+            "max": 3500000
           },
-          "renewal_per_year": 2000000,
-          "hosting": "2.0 GB",
+          "renewal_per_year": 1800000,
+          "renewal": {
+            "amount": 1800000,
+            "period": "year",
+            "from": false
+          },
+          "hosting": "1.8 GB",
           "products": "120 SP/DV",
           "posts": "250 bài viết",
-          "need": "Dành cho doanh nghiệp khởi nghiệp cần xây dựng website chuẩn chỉnh, có logo, banner và 3 điểm ĐXL.",
+          "news_units": "370 đơn vị tin",
+          "need": "Web giới thiệu, doanh nghiệp mới, bán hàng quy mô nhỏ",
           "highlights": [
             "Đầy đủ tính năng gói ZERO 3",
-            "Hosting 2.0 GB tốc độ cao",
+            "Hosting 1.8 GB tốc độ cao",
             "Đưa lên đến 120 sản phẩm & 250 bài viết",
             "Tặng 3 ĐXL chỉnh sửa hiển thị sản phẩm & giao diện",
             "Sáng tạo 3 banner quảng bá sản phẩm",
             "Sáng tạo 3 mẫu logo nhận diện shop"
           ],
           "features": {
-            "1": "2.500.000₫",
-            "2": "2.000.000₫",
+            "1": "3.500.000₫",
+            "2": "1.800.000₫",
             "3": "Xem chi tiết",
-            "4": "2 GB",
+            "4": "1.8 GB",
             "5": "Không giới hạn",
             "6": "120",
             "7": "250",
@@ -333,7 +453,7 @@
             "13": "Miễn phí",
             "14": "Miễn phí",
             "15": "Miễn phí",
-            "16": "250",
+            "16": "120",
             "17": "250",
             "18": "500.000₫",
             "19": "Miễn phí",
@@ -380,35 +500,49 @@
             "60": "✓",
             "61": "Tiếng Việt",
             "62": "Video | Bài viết",
-            "63": "✕"
+            "63": "✕",
+            "64": "✓",
+            "65": "Theo mẫu gốc",
+            "66": "✕",
+            "67": "✕",
+            "68": "✕",
+            "69": "✕",
+            "70": "✕",
+            "71": "✕"
           }
         },
         {
           "code": "ZERO 5",
-          "name": "SELLER",
-          "tagline": null,
+          "name": "TÙY CHỈNH",
+          "tagline": "Tùy chỉnh giao diện, bố cục đã chuẩn hóa",
           "price": {
-            "min": 3000000,
-            "max": 3000000
+            "min": 4000000,
+            "max": 4000000
           },
-          "renewal_per_year": 2500000,
-          "hosting": "2.5 GB",
+          "renewal_per_year": 2000000,
+          "renewal": {
+            "amount": 2000000,
+            "period": "year",
+            "from": false
+          },
+          "hosting": "2.0 GB",
           "products": "150 SP/DV",
           "posts": "300 bài viết",
+          "news_units": "450 đơn vị tin",
           "need": "Dành cho Seller bán hàng chuyên nghiệp cần tối ưu đơn hàng, kết nối phần mềm Omni và 4 điểm ĐXL.",
           "highlights": [
             "Đầy đủ tính năng gói ZERO 4",
             "Miễn phí kết nối phần mềm quản lý đa kênh Omni",
             "Tích hợp Công cụ tự triển khai SEO cơ bản",
-            "Hosting 2.5 GB dung lượng cao",
+            "Hosting 2.0 GB dung lượng cao",
             "Đưa lên đến 150 sản phẩm & 300 bài viết",
-            "Tặng 4 ĐXL chỉnh sửa giao diện & sản phẩm"
+            "Tặng 4 ĐXL • Đổi thứ tự Section: 2 lần • Thêm/bớt: 2 Section sẵn"
           ],
           "features": {
-            "1": "3.000.000₫",
-            "2": "2.500.000₫",
+            "1": "4.000.000₫",
+            "2": "2.000.000₫",
             "3": "Xem chi tiết",
-            "4": "2.5 GB",
+            "4": "2.0 GB",
             "5": "Không giới hạn",
             "6": "150",
             "7": "300",
@@ -420,7 +554,7 @@
             "13": "Miễn phí",
             "14": "Miễn phí",
             "15": "Miễn phí",
-            "16": "300",
+            "16": "150",
             "17": "300",
             "18": "Miễn phí",
             "19": "Miễn phí",
@@ -467,35 +601,49 @@
             "60": "✓",
             "61": "Tiếng Việt",
             "62": "Video | Bài viết",
-            "63": "Cơ bản"
+            "63": "Cơ bản",
+            "64": "✓",
+            "65": "✓",
+            "66": "Có (Theo thư viện)",
+            "67": "2 lần",
+            "68": "2 section",
+            "69": "✕",
+            "70": "✕",
+            "71": "Báo giá riêng"
           }
         },
         {
           "code": "ZERO 6",
-          "name": "ĐA KÊNH",
-          "tagline": null,
+          "name": "TÙY CHỈNH",
+          "tagline": "Tùy chỉnh giao diện, bố cục đã chuẩn hóa",
           "price": {
-            "min": 4000000,
-            "max": 4000000
+            "min": 5000000,
+            "max": 5000000
           },
-          "renewal_per_year": 3000000,
-          "hosting": "3.0 GB",
+          "renewal_per_year": 2500000,
+          "renewal": {
+            "amount": 2500000,
+            "period": "year",
+            "from": false
+          },
+          "hosting": "2.5 GB",
           "products": "180 SP/DV",
           "posts": "400 bài viết",
+          "news_units": "580 đơn vị tin",
           "need": "Bán hàng đa kênh toàn diện, đồng bộ tự động với các sàn TMĐT qua hệ thống Omni và 5 điểm ĐXL.",
           "highlights": [
             "Đầy đủ tính năng gói ZERO 5",
-            "Hosting 3.0 GB không giới hạn băng thông",
+            "Hosting 2.5 GB không giới hạn băng thông",
             "Đưa lên đến 180 sản phẩm & 400 bài viết",
             "Sáng tạo 5 banner nhận diện thương hiệu",
             "Sáng tạo 5 mẫu logo độc đáo",
-            "Tặng 5 ĐXL chỉnh sửa giao diện & sản phẩm"
+            "Tặng 5 ĐXL • Đổi thứ tự Section: 3 lần • Thêm/bớt: 4 Section sẵn"
           ],
           "features": {
-            "1": "4.000.000₫",
-            "2": "3.000.000₫",
+            "1": "5.000.000₫",
+            "2": "2.500.000₫",
             "3": "Xem chi tiết",
-            "4": "3 GB",
+            "4": "2.5 GB",
             "5": "Không giới hạn",
             "6": "180",
             "7": "400",
@@ -507,7 +655,7 @@
             "13": "Miễn phí",
             "14": "Miễn phí",
             "15": "Miễn phí",
-            "16": "400",
+            "16": "180",
             "17": "400",
             "18": "Miễn phí",
             "19": "Miễn phí",
@@ -554,35 +702,49 @@
             "60": "✓",
             "61": "Tiếng Việt",
             "62": "Video | Bài viết",
-            "63": "Cơ bản"
+            "63": "Cơ bản",
+            "64": "✓",
+            "65": "✓",
+            "66": "Có (Theo thư viện)",
+            "67": "3 lần",
+            "68": "4 section",
+            "69": "✕",
+            "70": "✕",
+            "71": "Báo giá riêng"
           }
         },
         {
           "code": "ZERO 7",
-          "name": "LINH HOẠT",
-          "tagline": null,
+          "name": "TÙY CHỈNH",
+          "tagline": "Tùy chỉnh giao diện, bố cục đã chuẩn hóa",
           "price": {
-            "min": 5000000,
-            "max": 5000000
+            "min": 6000000,
+            "max": 6000000
           },
-          "renewal_per_year": 3588000,
-          "hosting": "3.5 GB",
+          "renewal_per_year": 3000000,
+          "renewal": {
+            "amount": 3000000,
+            "period": "year",
+            "from": false
+          },
+          "hosting": "3.0 GB",
           "products": "210 SP/DV",
           "posts": "500 bài viết",
+          "news_units": "710 đơn vị tin",
           "need": "Thiết kế giao diện theo yêu cầu \"May đo\" Cấp độ 1, làm giống mẫu web, file pdf, hình ảnh 90–100%.",
           "highlights": [
             "Giao diện thiết kế theo yêu cầu \"May đo\" Cấp độ 1",
             "Làm theo link web mẫu, file pdf, ảnh giống 90 – 100%",
-            "Hosting 3.5 GB lưu trữ quy mô lớn",
+            "Hosting 3.0 GB lưu trữ quy mô lớn",
             "Đưa lên đến 210 sản phẩm & 500 bài viết",
-            "Tặng 6 ĐXL chỉnh sửa hiển thị sản phẩm & giao diện",
+            "Tặng 6 ĐXL • Đổi thứ tự Section: 5 lần • Thêm/bớt: 6 Section sẵn",
             "Sáng tạo 5 banner + 5 logo nhận diện"
           ],
           "features": {
-            "1": "5.000.000₫",
-            "2": "3.588.000₫",
+            "1": "6.000.000₫",
+            "2": "3.000.000₫",
             "3": "Xem chi tiết",
-            "4": "3.5 GB",
+            "4": "3.0 GB",
             "5": "Không giới hạn",
             "6": "210",
             "7": "500",
@@ -594,7 +756,7 @@
             "13": "Miễn phí",
             "14": "Miễn phí",
             "15": "Miễn phí",
-            "16": "500",
+            "16": "210",
             "17": "500",
             "18": "Miễn phí",
             "19": "Miễn phí",
@@ -641,35 +803,49 @@
             "60": "✓",
             "61": "Tiếng Việt",
             "62": "Video | Bài viết",
-            "63": "Cơ bản"
+            "63": "Cơ bản",
+            "64": "✓",
+            "65": "✓",
+            "66": "Có (Theo thư viện)",
+            "67": "5 lần",
+            "68": "6 section",
+            "69": "✕",
+            "70": "✕",
+            "71": "Báo giá riêng"
           }
         },
         {
           "code": "ZERO 8",
-          "name": "PHÁT TRIỂN",
-          "tagline": null,
+          "name": "TÙY CHỈNH",
+          "tagline": "Tùy chỉnh giao diện, bố cục đã chuẩn hóa",
           "price": {
-            "min": 6000000,
-            "max": 6000000
+            "min": 7000000,
+            "max": 7000000
           },
-          "renewal_per_year": 4000000,
-          "hosting": "4.0 GB",
+          "renewal_per_year": 3500000,
+          "renewal": {
+            "amount": 3500000,
+            "period": "year",
+            "from": false
+          },
+          "hosting": "3.5 GB",
           "products": "240 SP/DV",
           "posts": "600 bài viết",
-          "need": "Gói cao nhất dòng Website Zero: 4.0 GB hosting, 240 sản phẩm, 600 bài viết và 7 điểm ĐXL.",
+          "news_units": "840 đơn vị tin",
+          "need": "Gói cao nhất dòng Website Zero: 3.5 GB hosting, 240 sản phẩm, 600 bài viết và 7 điểm ĐXL.",
           "highlights": [
             "Giao diện thiết kế theo yêu cầu \"May đo\" Cấp độ 1",
             "Làm theo link web mẫu, file pdf, ảnh giống 90 – 100%",
-            "Hosting 4.0 GB lưu trữ tối đa cho doanh nghiệp",
+            "Hosting 3.5 GB lưu trữ tối đa cho doanh nghiệp",
             "Đưa lên đến 240 sản phẩm & 600 bài viết",
-            "Tặng 7 ĐXL hỗ trợ chỉnh sửa sản phẩm & giao diện",
+            "Tặng 7 ĐXL • Đổi thứ tự Section: 7 lần • Thêm/bớt: 8 Section sẵn",
             "Sáng tạo 5 banner + 5 logo thương hiệu"
           ],
           "features": {
-            "1": "6.000.000₫",
-            "2": "4.000.000₫",
+            "1": "7.000.000₫",
+            "2": "3.500.000₫",
             "3": "Xem chi tiết",
-            "4": "4.0 GB",
+            "4": "3.5 GB",
             "5": "Không giới hạn",
             "6": "240",
             "7": "600",
@@ -681,7 +857,7 @@
             "13": "Miễn phí",
             "14": "Miễn phí",
             "15": "Miễn phí",
-            "16": "600",
+            "16": "240",
             "17": "600",
             "18": "Miễn phí",
             "19": "Miễn phí",
@@ -728,7 +904,15 @@
             "60": "✓",
             "61": "Tiếng Việt",
             "62": "Video | Bài viết",
-            "63": "Cơ bản"
+            "63": "Cơ bản",
+            "64": "✓",
+            "65": "✓",
+            "66": "Có (Theo thư viện)",
+            "67": "7 lần",
+            "68": "8 section",
+            "69": "✕",
+            "70": "✕",
+            "71": "Báo giá riêng"
           }
         }
       ],
@@ -1110,6 +1294,54 @@
           "group": "BẢO MẬT, HẠ TẦNG & MARKETING SEO",
           "title": "Công cụ tự triển khai SEO",
           "desc": "Khách có thể tự triển khai kế hoạch SEO theo trợ lý của Mắt Bão WS"
+        },
+        {
+          "no": 64,
+          "group": "ĐỊNH MỨC TÙY CHỈNH & LẮP GHÉP THƯ VIỆN (WEBSITE FACTORY)",
+          "title": "Cấu hình logo, màu sắc, font, banner & nội dung",
+          "desc": "Mức 1 – Cấu hình thuộc tính trên mẫu hiện có"
+        },
+        {
+          "no": 65,
+          "group": "ĐỊNH MỨC TÙY CHỈNH & LẮP GHÉP THƯ VIỆN (WEBSITE FACTORY)",
+          "title": "Chọn Layout trang có sẵn trong thư viện (LYT-01 ➜ LYT-12)",
+          "desc": "Mức 2 – Lắp ghép mẫu bố cục trang chuẩn hóa"
+        },
+        {
+          "no": 66,
+          "group": "ĐỊNH MỨC TÙY CHỈNH & LẮP GHÉP THƯ VIỆN (WEBSITE FACTORY)",
+          "title": "Đổi biến thể Section có sẵn trong thư viện (SEC-01 ➜ SEC-32)",
+          "desc": "Mức 2 – Chọn kiểu hiển thị A/B/C đã được duyệt trước của từng Section"
+        },
+        {
+          "no": 67,
+          "group": "ĐỊNH MỨC TÙY CHỈNH & LẮP GHÉP THƯ VIỆN (WEBSITE FACTORY)",
+          "title": "Thay đổi thứ tự Section trong trang",
+          "desc": "Mức 2 – Đưa Section lên/xuống mà không phải code lại trang"
+        },
+        {
+          "no": 68,
+          "group": "ĐỊNH MỨC TÙY CHỈNH & LẮP GHÉP THƯ VIỆN (WEBSITE FACTORY)",
+          "title": "Thêm / bớt Section có sẵn từ thư viện chuẩn",
+          "desc": "Mức 2 – Lắp thêm hoặc ẩn bớt khối giao diện chuẩn hóa"
+        },
+        {
+          "no": 69,
+          "group": "ĐỊNH MỨC TÙY CHỈNH & LẮP GHÉP THƯ VIỆN (WEBSITE FACTORY)",
+          "title": "Thay đổi cấu trúc tổng thể của giao diện",
+          "desc": "Mức 3 – Thay đổi cấu trúc & cách vận hành của Layout (thuộc gói May đo)"
+        },
+        {
+          "no": 70,
+          "group": "ĐỊNH MỨC TÙY CHỈNH & LẮP GHÉP THƯ VIỆN (WEBSITE FACTORY)",
+          "title": "Thiết kế Section mới từ đầu (chưa có trong thư viện)",
+          "desc": "Mức 3 – Tạo bố cục/hiệu ứng mới hoàn toàn (thuộc gói May đo Hero 1–4)"
+        },
+        {
+          "no": 71,
+          "group": "ĐỊNH MỨC TÙY CHỈNH & LẮP GHÉP THƯ VIỆN (WEBSITE FACTORY)",
+          "title": "Lập trình chức năng mới ngoài phạm vi gói",
+          "desc": "Mức 3 – Phát triển tính năng riêng biệt"
         }
       ]
     },
@@ -1121,20 +1353,26 @@
       "packages": [
         {
           "code": "HERO 1",
-          "name": "CHUYÊN NGHIỆP",
-          "tagline": "Hút khách hàng trong 3 giây",
+          "name": "MAY ĐO",
+          "tagline": "Thiết kế theo link mẫu hay phạm vi yêu cầu",
           "price": {
-            "min": 7000000,
-            "max": 7000000
+            "min": 9000000,
+            "max": 9000000
           },
-          "renewal_per_year": 5000000,
-          "hosting": "4.5 GB",
+          "renewal_per_year": 4000000,
+          "renewal": {
+            "amount": 4000000,
+            "period": "year",
+            "from": false
+          },
+          "hosting": "4.0 GB",
           "products": "300 SP/DV",
           "posts": "800 bài viết",
+          "news_units": "1.100 đơn vị tin",
           "need": "Tôi cần một website để khách xem sản phẩm, thông tin doanh nghiệp",
           "highlights": [
             "Giao diện chọn theo mẫu hoặc May đo M3 – Tiêu chuẩn (S3 – Tiêu chuẩn)",
-            "Lưu trữ 4.5 GB Hosting, 300 sản phẩm & 800 bài viết",
+            "Lưu trữ 4.0 GB Hosting, 300 sản phẩm & 800 bài viết",
             "Tặng tên miền biz.vn | id.vn, chứng chỉ SSL & 10 Đơn xử lý",
             "Thiết kế 5 banner, 5 logo & nhập liệu mẫu 10 sản phẩm, 5 bài viết",
             "Khách chơi Game xong, đang vui, Wow! Dễ xem & mua thêm qua Web",
@@ -1144,10 +1382,10 @@
             "Một chiều – Inbound (khách chủ động tìm tới nên chuyển đổi cao)"
           ],
           "features": {
-            "1": "7.000.000₫",
-            "2": "5.000.000₫",
+            "1": "9.000.000₫",
+            "2": "4.000.000₫",
             "3": "Xem chi tiết",
-            "4": "4.5 GB",
+            "4": "4.0 GB",
             "5": "Không giới hạn",
             "6": "300",
             "7": "800",
@@ -1219,16 +1457,22 @@
         },
         {
           "code": "HERO 2",
-          "name": "THƯƠNG HIỆU",
-          "tagline": "Lối vào tâm trí khách hàng",
+          "name": "MAY ĐO",
+          "tagline": "Thiết kế theo link mẫu hay phạm vi yêu cầu",
           "price": {
-            "min": 9000000,
-            "max": 9000000
+            "min": 12000000,
+            "max": 12000000
           },
-          "renewal_per_year": 5988000,
+          "renewal_per_year": 5000000,
+          "renewal": {
+            "amount": 5000000,
+            "period": "year",
+            "from": false
+          },
           "hosting": "5.0 GB",
           "products": "400 SP/DV",
           "posts": "1.000 bài viết",
+          "news_units": "1.400 đơn vị tin",
           "need": "Kể chuyện Thương hiệu",
           "highlights": [
             "Gồm tất cả tính năng HERO 1",
@@ -1242,8 +1486,8 @@
             "Một chiều – Inbound (khách chủ động tìm tới nên chuyển đổi cao)"
           ],
           "features": {
-            "1": "9.000.000₫",
-            "2": "5.988.000₫",
+            "1": "12.000.000₫",
+            "2": "5.000.000₫",
             "3": "Xem chi tiết",
             "4": "5.0 GB",
             "5": "Không giới hạn",
@@ -1317,16 +1561,22 @@
         },
         {
           "code": "HERO 3",
-          "name": "CÁ NHÂN HÓA",
-          "tagline": "Biết khách là ai",
+          "name": "MAY ĐO",
+          "tagline": "Thiết kế theo link mẫu hay phạm vi yêu cầu",
           "price": {
-            "min": 11000000,
-            "max": 11000000
+            "min": 15000000,
+            "max": 15000000
           },
-          "renewal_per_year": 7000000,
+          "renewal_per_year": 6000000,
+          "renewal": {
+            "amount": 6000000,
+            "period": "year",
+            "from": false
+          },
           "hosting": "6.0 GB",
           "products": "500 SP/DV",
           "posts": "1.200 bài viết",
+          "news_units": "1.700 đơn vị tin",
           "need": "Tôi có khách -> Nhưng chưa biết khách là ai, đã mua gì.",
           "highlights": [
             "Gồm tính năng HERO 1 & 2",
@@ -1340,8 +1590,8 @@
             "Một chiều – Inbound kết hợp kịch bản cá nhân hóa tăng chuyển đổi"
           ],
           "features": {
-            "1": "11.000.000₫",
-            "2": "7.000.000₫",
+            "1": "15.000.000₫",
+            "2": "6.000.000₫",
             "3": "Xem chi tiết",
             "4": "6.0 GB",
             "5": "Không giới hạn",
@@ -1415,16 +1665,22 @@
         },
         {
           "code": "HERO 4",
-          "name": "QUAY LẠI",
-          "tagline": "Kéo khách quay lại",
+          "name": "MAY ĐO",
+          "tagline": "Thiết kế theo link mẫu hay phạm vi yêu cầu",
           "price": {
-            "min": 13000000,
-            "max": 13000000
+            "min": 18000000,
+            "max": 18000000
           },
-          "renewal_per_year": 8000000,
+          "renewal_per_year": 7000000,
+          "renewal": {
+            "amount": 7000000,
+            "period": "year",
+            "from": false
+          },
           "hosting": "7.0 GB",
           "products": "600 SP/DV",
           "posts": "1.400 bài viết",
+          "news_units": "2.000 đơn vị tin",
           "need": "Tôi biết khách -> Làm sao khiến khách quay lại?",
           "highlights": [
             "Gồm tính năng HERO 1, 2 & 3",
@@ -1438,8 +1694,8 @@
             "Hai chiều: Inbound & Outbound, kết hợp công cụ tăng chuyển đổi"
           ],
           "features": {
-            "1": "13.000.000₫",
-            "2": "8.000.000₫",
+            "1": "18.000.000₫",
+            "2": "7.000.000₫",
             "3": "Xem chi tiết",
             "4": "7.0 GB",
             "5": "Không giới hạn",
@@ -1513,16 +1769,22 @@
         },
         {
           "code": "HERO 5",
-          "name": "+OMNI",
-          "tagline": "Chạm khách ở mọi nơi",
+          "name": "DỰ ÁN",
+          "tagline": "Nghiệp vụ web đặc thù theo dự án",
           "price": {
-            "min": 15000000,
-            "max": 15000000
+            "min": 21000000,
+            "max": 21000000
           },
-          "renewal_per_year": 9000000,
+          "renewal_per_year": 8000000,
+          "renewal": {
+            "amount": 8000000,
+            "period": "year",
+            "from": false
+          },
           "hosting": "8.0 GB",
           "products": "700 SP/DV",
           "posts": "1.600 bài viết",
+          "news_units": "2.300 đơn vị tin",
           "need": "Tôi muốn khách chạm đa kênh -> Tự động điều phối nội dung.",
           "highlights": [
             "Gồm tính năng HERO 1, HERO 2, 3 & 4",
@@ -1536,8 +1798,8 @@
             "Hai chiều: Inbound & Outbound, điều phối điểm chạm đa kênh tự động"
           ],
           "features": {
-            "1": "15.000.000₫",
-            "2": "9.000.000₫",
+            "1": "21.000.000₫",
+            "2": "8.000.000₫",
             "3": "Xem chi tiết",
             "4": "8.0 GB",
             "5": "Không giới hạn",
@@ -1611,16 +1873,22 @@
         },
         {
           "code": "HERO 6",
-          "name": "AI & AUTO",
-          "tagline": "x3 hiệu suất, -60% chi phí",
+          "name": "DỰ ÁN",
+          "tagline": "Nghiệp vụ web đặc thù theo dự án",
           "price": {
-            "min": 15000000,
-            "max": 30000000
+            "min": 21000000,
+            "max": 40000000
           },
-          "renewal_per_year": 15000000,
+          "renewal_per_year": 21000000,
+          "renewal": {
+            "amount": 1750000,
+            "period": "month",
+            "from": true
+          },
           "hosting": "Theo dự án",
           "products": "700 – 1.500 SP",
           "posts": "1.600 – 3.000 bài",
+          "news_units": "4.500 đơn vị tin",
           "need": "Tăng lợi nhuận -> AI tối ưu chi phí & tự động hóa",
           "highlights": [
             "Gồm tính năng HERO 1, 2, 3, 4 & 5",
@@ -1634,8 +1902,8 @@
             "1.500 email tự động/tháng, bàn giao source x3.0 & Demo cọc 5%"
           ],
           "features": {
-            "1": "15 – 30 triệu",
-            "2": "15.000.000₫",
+            "1": "21 – 40 triệu",
+            "2": "Từ 1.750.000₫/tháng",
             "3": "Xem chi tiết",
             "4": "Theo dự án",
             "5": "Không giới hạn",
@@ -1696,7 +1964,7 @@
             "60": "✓",
             "61": "Đa ngôn ngữ",
             "62": "Video | Bài viết | Trực tiếp",
-            "63": "CHUYÊN SÂU",
+            "63": "Chuyên sâu",
             "64": "✓",
             "65": "✓",
             "66": "✓",
@@ -1709,16 +1977,22 @@
         },
         {
           "code": "HERO 7",
-          "name": "QUỐC TẾ",
-          "tagline": "Khách quốc tế ở VN & vươn ra thế giới",
+          "name": "DỰ ÁN",
+          "tagline": "Nghiệp vụ web đặc thù theo dự án",
           "price": {
-            "min": 30000000,
-            "max": 45000000
+            "min": 42000000,
+            "max": 60000000
           },
-          "renewal_per_year": 30000000,
+          "renewal_per_year": 42000000,
+          "renewal": {
+            "amount": 3500000,
+            "period": "month",
+            "from": true
+          },
           "hosting": "Theo dự án",
           "products": "1.500 – 3.000 SP",
           "posts": "3.000 – 4.500 bài",
+          "news_units": "7.500 đơn vị tin",
           "need": "Bán Global -> Không tăng người. Dịch ngôn ngữ, hỗ trợ quốc tế",
           "highlights": [
             "Gồm tính năng HERO 1, 2, 3, 4, 5 & 6",
@@ -1732,8 +2006,8 @@
             "2.000 email tự động/tháng, bàn giao source x2.0 & Demo cọc 5%"
           ],
           "features": {
-            "1": "30 – 45 triệu",
-            "2": "30.000.000₫",
+            "1": "42 – 60 triệu",
+            "2": "Từ 3.500.000₫/tháng",
             "3": "Xem chi tiết",
             "4": "Theo dự án",
             "5": "Không giới hạn",
@@ -1794,7 +2068,7 @@
             "60": "✓",
             "61": "Đa ngôn ngữ",
             "62": "Video | Bài viết | Trực tiếp",
-            "63": "CHUYÊN SÂU",
+            "63": "Chuyên sâu",
             "64": "✓",
             "65": "✓",
             "66": "✓",
@@ -1807,16 +2081,22 @@
         },
         {
           "code": "HERO 8",
-          "name": "CAO CẤP",
-          "tagline": "Phân tích sâu & may đo riêng",
+          "name": "DỰ ÁN",
+          "tagline": "Nghiệp vụ web đặc thù theo dự án",
           "price": {
-            "min": 45000000,
-            "max": 60000000
+            "min": 63000000,
+            "max": 80000000
           },
-          "renewal_per_year": 45000000,
+          "renewal_per_year": 63000000,
+          "renewal": {
+            "amount": 5250000,
+            "period": "month",
+            "from": true
+          },
           "hosting": "Theo dự án",
           "products": "3.000+ SP",
           "posts": "4.500+ bài",
+          "news_units": "7.500+ đơn vị tin",
           "need": "Phân tích sâu nhu cầu đặc thù -> May đo hệ thống chuyên biệt",
           "highlights": [
             "Gồm toàn bộ tính năng vượt trội từ HERO 1 đến HERO 7",
@@ -1830,8 +2110,8 @@
             "2.500 email tự động/tháng, bàn giao source ưu đãi x1.5 & Demo cọc 3%"
           ],
           "features": {
-            "1": "45 – 60 triệu",
-            "2": "45.000.000₫",
+            "1": "63 – 80 triệu",
+            "2": "Từ 5.250.000₫/tháng",
             "3": "Xem chi tiết",
             "4": "Theo dự án",
             "5": "Không giới hạn",
@@ -1892,7 +2172,7 @@
             "60": "✓",
             "61": "Đa ngôn ngữ",
             "62": "Video | Bài viết | Trực tiếp",
-            "63": "CHUYÊN SÂU",
+            "63": "Chuyên sâu",
             "64": "✓",
             "65": "✓",
             "66": "✓",
@@ -1908,7 +2188,7 @@
         {
           "no": 1,
           "group": "TỔNG QUAN & BẢN QUYỀN",
-          "title": "Giá đầu tư ban đầu",
+          "title": "Đăng ký mới",
           "desc": "Đối tượng khách hàng: Doanh nghiệp nhỏ, vừa và công ty lớn"
         },
         {

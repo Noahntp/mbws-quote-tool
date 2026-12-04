@@ -987,8 +987,9 @@ async function viewPackages() {
   <p class="small"><a href="${esc(line.source_url)}" target="_blank" rel="noopener">${esc(line.source_url)}</a></p>
   <div class="pkgs">${line.packages.map((p) => `<div class="pkg"><div class="row" style="justify-content:space-between"><b>${esc(p.code)}</b><span class="small muted">${esc(p.name)}</span></div>
     <div class="price">${p.price.min === p.price.max ? vnd(p.price.min) : trieu(p.price.min) + ' – ' + trieu(p.price.max)}${line.unit === 'monthly' ? '<span class="small">/tháng</span>' : line.unit === 'per_run' ? '<span class="small">/lần</span>' : ''}</div>
-    ${p.renewal_per_year ? `<div class="small">Gia hạn: ${vnd(p.renewal_per_year)}/năm</div>` : ''}
-    ${p.hosting ? `<div class="small muted">${esc(p.hosting)} · ${esc(p.products)} · ${esc(p.posts)}</div>` : ''}
+    ${p.renewal?.period === 'month' ? `<div class="small">Gia hạn${p.renewal.from ? ' từ' : ''}: ${vnd(p.renewal.amount)}/tháng <span class="muted">(≈ ${vnd(p.renewal_per_year)}/năm)</span></div>`
+      : p.renewal_per_year ? `<div class="small">Gia hạn: ${vnd(p.renewal_per_year)}/năm</div>` : ''}
+    ${p.hosting ? `<div class="small muted">${[p.hosting, p.products, p.posts, p.news_units].filter(Boolean).map(esc).join(' · ')}</div>` : ''}
     ${p.need ? `<div class="small" style="margin-top:4px"><i>${esc(p.need)}</i></div>` : ''}
     <ul>${(p.highlights || []).map((h) => `<li>${esc(h)}</li>`).join('')}</ul></div>`).join('')}</div>
   ${line.criteria.length ? `<h2>Bảng tiêu chí (${line.criteria.length})</h2><div class="panel tablewrap" style="max-height:70vh;overflow:auto"><table class="sticky-head"><thead><tr><th>#</th><th>Tiêu chí</th>${line.packages.map((p) => `<th>${esc(p.code)}</th>`).join('')}</tr></thead><tbody>

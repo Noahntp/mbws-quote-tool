@@ -1,5 +1,6 @@
 // Bảng đo lường web mẫu → mức may đo → gói & giá. Số đo lấy từ các lần quét thật 11/2026.
-// Mục tiêu: web nhỏ không bị đẩy giá (happyrice ~ 5–7 tr), web khổng lồ không bị báo rẻ (alibaba ≥ 60 tr).
+// Mục tiêu: web nhỏ không bị đẩy giá (happyrice → gói may đo thấp nhất HERO 1), web khổng lồ không bị báo rẻ (alibaba → giá cao nhất HERO 8).
+// Giá gói đọc từ data/packages.json để đồng bộ lại bảng giá matbao.ws không làm hỏng các ca kiểm tra logic.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -69,20 +70,24 @@ const quote = (feats, a) => {
   return recommendPackages(catalog, packages, { requirements: reqs, lines: buildAutoLines(catalog, reqs), rates, policy, priceHint: a ? { level: a.level, fraction: a.fraction, enterprise: a.enterprise } : null }).best;
 };
 
-test('happyrice.vn (web bán gạo 40 trang) ra giá cỡ 5–8 tr, không phải 13–15 tr', () => {
+const listed = (code) => findPackage(packages, code).pkg.price; // giá niêm yết {min, max}
+
+test('happyrice.vn (web bán gạo 40 trang) ra gói may đo thấp nhất HERO 1, không bị đẩy lên HERO 3–4', () => {
   const feats = [['CART', 1], ['SEARCH', 1], ['CONTACT_FORM', 1], ['CHAT_ZALO', 1], ['PHONE_CALL', 1], ['SOCIAL', 1], ['MEMBER_LOGIN', 1], ['BLOG', 1], ['PRODUCT_CATALOG', 1], ['FILTER', 1], ['MAP', 1], ['PAGES', 8]];
   const best = quote(feats, lv('happyrice.vn'));
-  assert.ok(best.price_list >= 4000000 && best.price_list <= 8000000, `happyrice ${best.code} ${best.price_list}`);
+  assert.equal(best.code, 'HERO 1', `happyrice ${best.code} ${best.price_list}`);
+  assert.ok(best.price_list < listed('HERO 2').min, `happyrice ${best.code} ${best.price_list}`);
 });
 
 test('giá trong khoảng của gói nghiêng về phía thấp; Enterprise lấy mức cao nhất', () => {
   const h8 = findPackage(packages, 'HERO 8');
-  assert.equal(packagePrice(h8, null), 45000000);
-  assert.equal(packagePrice(h8, { level: 8, fraction: 0 }), 45000000);
-  assert.equal(packagePrice(h8, { level: 8, fraction: 1, enterprise: true }), 60000000);
-  assert.equal(packagePrice(findPackage(packages, 'HERO 1'), { level: 3, fraction: 1 }), 7000000); // gói giá cố định
+  assert.ok(listed('HERO 8').min < listed('HERO 8').max, 'HERO 8 phải có khoảng giá');
+  assert.equal(packagePrice(h8, null), listed('HERO 8').min);
+  assert.equal(packagePrice(h8, { level: 8, fraction: 0 }), listed('HERO 8').min);
+  assert.equal(packagePrice(h8, { level: 8, fraction: 1, enterprise: true }), listed('HERO 8').max);
+  assert.equal(packagePrice(findPackage(packages, 'HERO 1'), { level: 3, fraction: 1 }), listed('HERO 1').min); // gói giá cố định
   const h6 = findPackage(packages, 'HERO 6');
-  assert.equal(packagePrice(h6, { level: 6, fraction: lv('bachhoaxanh.com').fraction }), 15000000); // đúng ngưỡng M6 → giá thấp nhất HERO 6
+  assert.equal(packagePrice(h6, { level: 6, fraction: lv('bachhoaxanh.com').fraction }), listed('HERO 6').min); // đúng ngưỡng M6 → giá thấp nhất HERO 6
 });
 
 test('web khổng lồ không bị xếp vào gói rẻ chỉ vì đủ tính năng', () => {
@@ -90,5 +95,5 @@ test('web khổng lồ không bị xếp vào gói rẻ chỉ vì đủ tính n�
   assert.ok(quote(feats, null).price_list < 20000000, 'không có mức may đo thì rẻ (phương án tiết kiệm)');
   const best = quote(feats, lv('alibaba.com'));
   assert.equal(best.code, 'HERO 8');
-  assert.ok(best.price_list >= 60000000, `alibaba phải ≥ 60 tr, thực tế ${best.price_list}`);
+  assert.ok(best.price_list >= listed('HERO 8').max, `alibaba phải ≥ giá cao nhất HERO 8 (${listed('HERO 8').max}), thực tế ${best.price_list}`);
 });
