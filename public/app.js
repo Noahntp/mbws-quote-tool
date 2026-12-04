@@ -233,25 +233,65 @@ function featureGroups() {
   const rank = (g) => (g.key === 'ALL' ? -1 : g.key === 'NONE' ? 999 : order.indexOf(g.key));
   return [...groups.values()].sort((a, b) => rank(a) - rank(b)).map((g) => ({ ...g, rank: rank(g) }));
 }
-// Giới hạn khối lượng của gói đang chọn (mẫu trang theo cấp sitemap, sản phẩm, bài viết)
-function packageCapacity(code) {
-  const x = packageOrder().find((y) => y.p.code === code);
-  if (!x) return null;
-  const crit = x.l.criteria.find((c) => /bố cục trang web/i.test(c.title));
-  const lv = (String(x.p.features?.[crit?.no] || '').match(/S(\d)/) || [])[1];
-  const pages = lv ? S.meta.catalog.sitemap_capacity[lv] : null;
-  // HERO 6–8 ghi "Theo dự án" → tính như mức GB cao nhất có niêm yết (giống máy chủ)
-  const gb = (v) => { const m = String(v || '').match(/(\d+(?:[.,]\d+)?)\s*GB/i); return m ? Number(m[1].replace(',', '.')) : null; };
-  const maxGb = Math.max(0, ...packageOrder().map((y) => gb(y.p.hosting) || 0));
-  const hosting = gb(x.p.hosting) != null ? `${gb(x.p.hosting)} GB` : `~${maxGb} GB (theo dự án)`;
-  return { pages, products: x.p.products, posts: x.p.posts, hosting, hosting_short: hosting.replace(/ \(theo dự án\)/, ''), sitemap: x.p.features?.[crit?.no] };
+// Kết quả đánh giá gọn theo 6 tiêu chí (giống khung "Gói web phù hợp" của matbao.ws): gói + giá niêm yết,
+// giao diện M, bố cục S, hosting, sản phẩm, bài viết, tính năng — sửa ô nào thì tính lại gói ngay.
+const QTY_CODES = ['PAGES', 'DATA_PRODUCTS', 'DATA_POSTS', 'HOSTING_STORAGE', 'DESIGN_LEVEL', 'REVIEW_ROUNDS'];
+function fitCardHtml(P, pkg, reqBy, covOf, blocked) {
+  if (!pkg) return '';
+  const edit = can('requirement.decide');
+  const on = (f) => reqBy[f]?.decision === 'include';
+  const qtyOf = (f) => (on(f) ? Number(reqBy[f].quantity || 0) : 0);
+  // cấp bố cục S = cấp nhỏ nhất chứa đủ số mẫu trang (sức chứa theo phụ lục gói)
+  const capS = S.meta.catalog.sitemap_capacity || {};
+  const sLevels = Object.keys(capS).map(Number).sort((a, b) => a - b);
+  const pages = qtyOf('PAGES');
+  const sLevel = pages ? sLevels.find((s) => capS[s] >= pages) || sLevels[sLevels.length - 1] : null;
+  const mLevel = on('DESIGN_LEVEL') ? Number(reqBy.DESIGN_LEVEL.quantity) || null : null;
+  const price = pkg.price.min === pkg.price.max ? vnd(pkg.price.min) : `${num(pkg.price.min / 1e6)} – ${num(pkg.price.max / 1e6)} triệu`;
+  const rn = pkg.renewal;
+  const renew = rn ? `Gia hạn${rn.from ? ' từ' : ''}: ${vnd(rn.amount)}/${rn.period === 'month' ? 'tháng' : 'năm'}` : pkg.renewal_per_year ? `Gia hạn: ${vnd(pkg.renewal_per_year)}/năm` : '';
+  const over = (f) => { const c = on(f) ? covOf(reqBy[f]) : null; return c && c.status !== 'included' ? `<div class="fit-over" title="${esc(c.note || '')}">vượt gói · mua thêm</div>` : ''; };
+  const numBox = (n, label, f, unit, step) => `<div class="fit-box">
+      <div class="fit-label">${n}. ${label}</div>
+      <div class="fit-input"><input type="number" min="0" ${step ? `step="${step}"` : ''} data-qqty="${f}" value="${on(f) ? esc(reqBy[f].quantity ?? '') : ''}" placeholder="0" ${edit ? '' : 'disabled'}><span>${unit}</span></div>${over(f)}</div>`;
+  const nFeat = P.requirements.filter((x) => x.decision === 'include' && x.feature && !QTY_CODES.includes(x.feature)).length;
+  const langs = on('MULTILANG') ? 1 + (Number(reqBy.MULTILANG.quantity) || 1) : 1;
+  const dom = S.quick?.baseline?.domain;
+  const why = [
+    qtyOf('DATA_PRODUCTS') && `~${num(qtyOf('DATA_PRODUCTS'), 0)} sản phẩm`,
+    qtyOf('DATA_POSTS') && `~${num(qtyOf('DATA_POSTS'), 0)} bài viết`,
+    sLevel && `bố cục S${sLevel} – ${LEVEL_NAME[sLevel]} (~${num(pages, 0)} mẫu trang)`,
+    mLevel && `giao diện M${mLevel} – ${LEVEL_NAME[mLevel]}`,
+    qtyOf('HOSTING_STORAGE') && `~${num(qtyOf('HOSTING_STORAGE'), 1)} GB dữ liệu`,
+    langs > 1 && `${langs} ngôn ngữ`,
+  ].filter(Boolean);
+  const total = Number(P.preview?.price_net || 0);
+  return `
+  <div class="fit-card">
+    <div class="fit-head">
+      <div>
+        <div class="fit-title">${P.project.pricing.package_code ? 'Gói đang chọn' : 'Gói web phù hợp'}: <b>${esc(pkg.code)}</b></div>
+        <div class="fit-price">Đăng ký mới: <b>${price}</b>${renew ? ` <span class="muted">(${renew})</span>` : ''}${total ? ` · Báo giá tạm tính <b class="fit-total">${money(total)}</b> <span class="muted">chưa VAT</span>` : ''}</div>
+      </div>
+      <div class="fit-actions">
+        <button class="secondary" data-act="gotoFeats">Tùy chỉnh</button>
+        <button class="primary" data-act="printQuick" ${blocked ? 'disabled' : ''}>🖨 In báo giá →</button>
+      </div>
+    </div>
+    <div class="fit-grid">
+      <div class="fit-box"><div class="fit-label">1. Giao diện UX-UI</div>
+        <select data-qlevel ${edit ? '' : 'disabled'}>${mLevel ? '' : '<option selected disabled>Dựng sẵn (ZERO)</option>'}${[1, 2, 3, 4, 5, 6, 7, 8].map((m) => `<option value="${m}" ${m === mLevel ? 'selected' : ''}>M${m} – ${LEVEL_NAME[m]}</option>`).join('')}</select></div>
+      <div class="fit-box"><div class="fit-label">2. Bố cục (Sitemap)</div>
+        <select data-qsitemap ${edit ? '' : 'disabled'} title="Số mẫu trang tối đa của mỗi cấp bố cục">${sLevel ? '' : '<option selected disabled>— chọn —</option>'}${sLevels.map((s) => `<option value="${s}" ${s === sLevel ? 'selected' : ''}>S${s} – ${LEVEL_NAME[s]}</option>`).join('')}</select>${over('PAGES')}</div>
+      ${numBox(3, 'Hosting lưu trữ', 'HOSTING_STORAGE', 'GB', '0.5')}
+      ${numBox(4, 'Quy mô sản phẩm', 'DATA_PRODUCTS', 'SP')}
+      ${numBox(5, 'Số bài viết SEO', 'DATA_POSTS', 'bài')}
+      <div class="fit-box"><div class="fit-label">6. Tính năng</div>
+        <button class="fit-feat" data-act="gotoFeats">${nFeat} tính năng ▾</button></div>
+    </div>
+    ${why.length ? `<div class="fit-why"><b>💡 Vì sao đề xuất gói này</b>${dom ? `Qua phân tích ${esc(domainLabel(dom))}` : 'Theo yêu cầu đã chọn'}: ${why.join(', ')}. Đây là kết quả sơ bộ, trao đổi thêm với khách để chốt gói.</div>` : ''}
+  </div>`;
 }
-const QUICK_QTY = [
-  ['PAGES', 'Mẫu giao diện', '📄', 'Bố cục trang thiết kế riêng', 'mẫu'],
-  ['DATA_PRODUCTS', 'Sản phẩm & Dịch vụ', '📦', 'Số sản phẩm cần đăng', 'mục'],
-  ['DATA_POSTS', 'Bài viết & Tin tức', '✍️', 'Số bài viết tin tức', 'bài'],
-  ['HOSTING_STORAGE', 'Dung lượng Hosting', '💾', 'Lưu trữ mã nguồn & ảnh', 'GB']
-];
 
 function renderQuick() {
   const P = S.project; const p = P.project; const r = P.preview; const cat = S.meta.catalog;
@@ -326,25 +366,6 @@ function renderQuick() {
       <div class="tier-head"><div><b>${title}</b><div class="small muted">${sub}</div></div><div>${state}</div></div>
       <div class="feat-grid" style="margin-top:6px">${g.codes.map(feat).join('')}</div></div>`;
   };
-  const cap = pkgCode ? packageCapacity(pkgCode) : null;
-  const qty = ([code, label, icon, desc, unit]) => {
-    const rq = reqBy[code]; const on = rq?.decision === 'include';
-    const gb = code === 'HOSTING_STORAGE';
-    const hint = rq && !on && rq.quantity ? `web mẫu ~${num(rq.quantity, 0)}` : gb ? (cap?.hosting_short ? cap.hosting_short : 'theo gói') : '0';
-    const c = gb && on ? covOf(rq) : null;
-    return `
-      <div class="qty-card">
-        <div class="qty-icon">${icon}</div>
-        <div class="qty-body">
-          <div class="qty-label">${label}</div>
-          <div class="qty-input-wrap">
-            <input type="number" min="0" ${gb ? 'step="0.5"' : ''} class="num qty-input" data-qqty="${code}" value="${on ? esc(rq.quantity ?? '') : ''}" placeholder="${esc(hint)}">
-            <span class="small muted" style="font-weight:600">${unit}</span>
-          </div>
-          ${c && c.status !== 'included' ? `<div class="small" style="color:var(--accent);margin-top:2px">${esc(c.note)}</div>` : `<div class="small muted qty-desc">${desc}</div>`}
-        </div>
-      </div>`;
-  };
   $app.innerHTML = `
   <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">
     <div>
@@ -356,6 +377,7 @@ function renderQuick() {
       <a href="#/p/${p.id}/profile" class="chip" style="text-decoration:none;padding:6px 12px">⚙️ Bóc tách & Chi tiết kỹ thuật ▸</a>
     </div>
   </div>
+  ${fitCardHtml(P, pkg, reqBy, covOf, fatal.length > 0)}
   <div style="display:grid;grid-template-columns:minmax(0,1.4fr) minmax(340px,1fr);gap:14px;margin-top:8px" class="quick">
   <div>
     <div class="panel">
@@ -376,16 +398,14 @@ function renderQuick() {
       <label class="f" style="margin-top:10px">Yêu cầu thêm từ khách?<textarea id="qBrief" placeholder="Ví dụ: Cần 7 trang, khoảng 50 sản phẩm, có giỏ hàng, chat Zalo, đa ngôn ngữ...">${esc(p.brief || '')}</textarea></label>
       <p style="margin:6px 0 0"><button data-act="applyBrief">🔍 Đọc mô tả → Tự chọn tính năng</button></p>
     </div>
-    <div class="panel">
+    <div class="panel" id="qFeats">
       <div class="row" style="justify-content:space-between;align-items:center">
-        <h3 style="margin:0">${S.quick?.baseline ? '2. Chọn tính năng & Khối lượng' : '2. Tính năng cần làm'}</h3>
+        <h3 style="margin:0">${S.quick?.baseline ? '2. Chọn tính năng' : '2. Tính năng cần làm'}</h3>
         <button class="link small" data-act="toggleFeatView">${S.featView === 'tier' ? '📁 Đổi sang xem theo nhóm chức năng' : '📦 Đổi sang xem theo cấp gói'}</button>
       </div>
       ${S.quick?.baseline ? `<p class="small muted" style="margin:4px 0 8px">Hệ thống đã nhận diện sẵn <b>${S.quick.baseline.count} tính năng</b> trên ${esc(domainLabel(S.quick.baseline.domain))}. Bạn có thể tick chọn thêm hoặc bỏ bớt theo nhu cầu.</p>` : ''}
       ${running.length ? `<p class="checks"><span class="warn">⏳ Đang quét web mẫu — danh sách sẽ tự cập nhật.</span></p>` : ''}
-      <div class="qty-grid">${QUICK_QTY.map(qty).join('')}</div>
       ${volumesHtml(S.quick?.volumes)}
-      ${cap ? `<div class="pkg-cap-hint"><span class="chip ok small">Sức chứa gói ${esc(pkgCode)}</span> ~${cap.pages ?? '?'} mẫu trang (${esc(cap.sitemap || '')}) · ${esc(cap.products || '0 SP')} · ${esc(cap.posts || '0 bài viết')} · Hosting:${esc(cap.hosting || 'theo dự án')}. <i>Vượt sức chứa sẽ tính phí lưu trữ/nhập liệu thêm hằng năm.</i></div>` : ''}
       ${S.featView === 'tier' ? `<div class="tiers" style="margin-top:12px">${featureGroups().map(tierCard).join('')}</div>` : `<div class="feat-categories">${FEATURE_CATS.map(renderCat).join('')}</div>`}
     </div>
   </div>
@@ -1060,6 +1080,7 @@ const ACT = {
   }),
   applyBrief: run(async () => { const r = await api(`/api/projects/${pid()}/brief-apply`, 'POST', { brief: document.getElementById('qBrief').value }); toast(r.found ? `Đã nhận ra ${r.found} tính năng từ mô tả` : 'Không nhận ra tính năng nào — hãy tick tay ở mục 2', !r.found); reload(); }),
   printQuick: (el) => { window.open(`/quote/project/${pid()}`, '_blank'); },
+  gotoFeats: () => document.getElementById('qFeats')?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
   toggleFeatView: () => { S.featView = S.featView === 'tier' ? 'cat' : 'tier'; renderQuick(); },
   copyQuote: run(async () => {
     const P = S.project; const p = P.project; const r = P.preview;
@@ -1237,6 +1258,10 @@ document.addEventListener('change', async (e) => {
     } else if (t.dataset.qfeat) {
       await api(`/api/projects/${pid()}/quick-feature`, 'POST', { feature: t.dataset.qfeat, include: t.checked });
       await reload();
+    } else if ('qsitemap' in t.dataset) {
+      // chọn cấp bố cục S → số mẫu trang = sức chứa của cấp đó
+      const cap = S.meta.catalog.sitemap_capacity?.[t.value];
+      if (cap) { await api(`/api/projects/${pid()}/quick-feature`, 'POST', { feature: 'PAGES', include: true, quantity: cap }); await reload(); }
     } else if (t.dataset.qqty) {
       const q = t.value === '' ? 0 : Number(t.value);
       await api(`/api/projects/${pid()}/quick-feature`, 'POST', { feature: t.dataset.qqty, include: q > 0, quantity: q > 0 ? q : null });
