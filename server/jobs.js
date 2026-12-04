@@ -10,7 +10,7 @@ import { waitUntil } from '@vercel/functions';
 import { one, all, run, tx, audit, DATA_DIR, ROOT, loadJson, IS_SERVERLESS, IS_PG } from './db.js';
 import { assessComplexity, measureFromScan } from './complexity.js';
 import { estimateStorage } from './volume.js';
-import { classify, domainOf } from './crawler/urls.js';
+import { classify, domainOf, localeStats, localeOf } from './crawler/urls.js';
 
 const MAX_ATTEMPTS = 2;
 const BUDGET_MS = Number(process.env.CRAWLER_BUDGET_MS || (IS_SERVERLESS ? 190000 : 240000));
@@ -248,6 +248,13 @@ export async function ingest(job, res) {
     }
     // Khối lượng suy luận từ nhóm URL
     const tpl = res.templates || [];
+    // Web nhiều ngôn ngữ (/vi/… + /en/…, hoặc /… + /en/…): sản phẩm, bài viết, mẫu trang có bản ở mỗi ngôn ngữ → chỉ đếm ngôn ngữ chính.
+    // Lượt quét mới có sẵn thống kê trên toàn bộ URL (kể cả phần vượt 5.000); lượt quét cũ tính lại từ URL đã lưu.
+    const loc = res.locales || localeStats([...(res.discovered || []), ...(res.robots_seen || [])]);
+    const nLoc = Math.max(1, loc.codes.length);
+    const urlsOf = (t) => [...(res.discovered || []), ...(res.robots_seen || [])].filter((u) => classify(u).template === t.template);
+    const mainCount = (t) => (!loc.main ? (t.url_count || 0) : t.main_count ?? urlsOf(t).filter((u) => localeOf(u, loc) === loc.main).length);
+    const translationOnly = (t) => !!loc.main && t.kind !== 'home' && (t.url_count || 0) > 0 && mainCount(t) === 0; // chỉ là bản dịch
     // nhóm URL "phẳng" (không có chữ san-pham trong đường dẫn) nhưng nội dung là trang sản phẩm → coi là chi tiết sản phẩm
     // nhóm "khác" khác độ sâu đường dẫn là các loại trang khác nhau (vd /doi-tac và /doi-tac/sieu-thi) → đếm riêng
     // WordPress đặt bài viết ở đường dẫn phẳng /ten-bai-viet-dai (mặc định /%postname%/) → nhóm "other:d1" toàn slug dài là bài viết
@@ -262,7 +269,7 @@ export async function ingest(job, res) {
     const tplKey = (t) => (t.detected === 'product_detail' || isProdDetailGroup(t) ? 'product:detail' : (t.detected === 'product_list' || isCategoryGroup(t)) ? 'product:list' : (wpPostGroup(t) || articleGroup(t) || isPostInBlog(t)) ? 'blog:detail' : t.template);
     // trang lẻ không rõ loại (nhóm "other" chỉ 1 URL) dùng chung mẫu trang nội dung → không tính thành mẫu trang riêng
     const oneOff = (t) => t.kind === 'other' && !t.detected && (t.url_count || 0) < 2;
-    const distinct = new Set(tpl.filter((t) => !['policy', 'search', 'account', 'cart', 'junk'].includes(t.kind) && !oneOff(t)).map(tplKey));
+    const distinct = new Set(tpl.filter((t) => !['policy', 'search', 'account', 'cart', 'junk'].includes(t.kind) && !oneOff(t) && !translationOnly(t)).map(tplKey));
     const quantities = {};
     // Số mẫu trang theo nhóm đường dẫn (ổn định giữa các lần quét). Số kiểu bố cục so theo cấu trúc trang chỉ để sale tham khảo:
     // đếm cấu trúc dao động ±1–2 tùy trang lấy mẫu, mà mỗi cấp gói chênh vài triệu → không dùng để tính tiền.
@@ -273,13 +280,6 @@ export async function ingest(job, res) {
       featureEv.PAGES = { codes: [code], best: 'inferred' };
       quantities.PAGES = distinct.size;
     }
-    // Web nhiều ngôn ngữ (/vi/…, /en/…): sản phẩm, bài viết có bản ở mỗi ngôn ngữ → chỉ đếm một ngôn ngữ
-    const locOf = (u) => { try { const m = new URL(u).pathname.match(/^\/([a-z]{2}(?:-[a-z]{2})?)(?:\/|$)/i); return m ? m[1].toLowerCase() : null; } catch { return null; } };
-    const locCount = {}; for (const u of res.discovered || []) { const l = locOf(u); if (l) locCount[l] = (locCount[l] || 0) + 1; }
-    const locales = Object.keys(locCount).filter((l) => locCount[l] >= 2);
-    const mainLoc = locales.length >= 2 ? locales.sort((a, b) => locCount[b] - locCount[a])[0] : null;
-    const perLang = (urls) => (mainLoc ? urls.filter((u) => locOf(u) === mainLoc) : urls).length;
-    const urlsOf = (t) => [...(res.discovered || []), ...(res.robots_seen || [])].filter((u) => classify(u).template === t.template);
     if (res.robots_seen?.length && (res.robots?.disallowed || 0) > 0) await addEv({ url: res.input, kind: 'note', detail: `robots.txt của web mẫu không cho máy quét đọc trang con (${res.robots_seen.length} liên kết) — chỉ đọc trang được phép; số mẫu trang / sản phẩm / bài viết ước theo liên kết thấy trên các trang đó (ít nhất), sale kiểm tra lại.`, verification: 'unverified' });
     if (res.cert_issue) await addEv({ url: res.input, kind: 'note', detail: `Chứng chỉ SSL của ${res.cert_issue.host} bị lỗi (${res.cert_issue.error}) — trình duyệt khách sẽ báo "không an toàn"${res.cert_issue.lax ? '; công cụ vẫn đọc nội dung (bỏ qua chứng chỉ)' : `; công cụ quét bằng ${res.cert_issue.used}`}. Gợi ý tư vấn: cài lại SSL cho cả tên miền có và không có www.`, verification: 'unverified' });
     if (res.static_mode) await addEv({ url: res.input, kind: 'note', detail: `Web mẫu ${res.static_mode.reason} khi chạy JavaScript — đã quét bản HTML tĩnh. Tính năng chỉ hiện khi chạy JavaScript (chat, bộ lọc động…) có thể thiếu: sale kiểm tra lại mục 2.`, verification: 'unverified' });
@@ -288,7 +288,7 @@ export async function ingest(job, res) {
       const code = await addEv({ url: res.input, kind: 'feature', feature: 'PRODUCT_CATALOG', detail: `${n} trang chi tiết sản phẩm (web không hiện giá — liên hệ báo giá)`, verification: 'observed' });
       featureEv.PRODUCT_CATALOG.codes.push(code); featureEv.PRODUCT_CATALOG.best = 'observed';
     }
-    const sumUrls = (pred) => tpl.filter(pred).reduce((n, t) => n + (mainLoc ? perLang(urlsOf(t)) : (t.url_count || 0)), 0);
+    const sumUrls = (pred) => tpl.filter(pred).reduce((n, t) => n + mainCount(t), 0);
     const prodByTpl = sumUrls((t) => tplKey(t) === 'product:detail' || t.template === 'service:detail'); // gói matbao.ws tính chung sản phẩm / dịch vụ (SP/DV)
     // số mục trên trang danh sách × số trang cuối của phân trang (trang cuối có thể ít hơn → làm tròn xuống nửa trang)
     const listPages = (re) => (res.pages || []).filter((p) => !p.error && !p.blocked && (re.test(p.template || '') || re.test(classify(p.url).template)));
@@ -296,7 +296,7 @@ export async function ingest(job, res) {
     const listMax = (re) => Math.max(0, ...listPages(re).map(listEst));
     const listPaged = (re) => listPages(re).some((p) => (p.pagination_max || 1) > 1 && (p.list_items?.count || 0) > 0);
     const prodByList = listMax(/^(product|service):list$/);
-    const prodBySitemap = Math.round((res.sitemap?.product_urls || 0) / Math.max(1, locales.length >= 2 ? locales.length : 1));
+    const prodBySitemap = Math.round((res.sitemap?.product_urls || 0) / nLoc);
     const prodCount = Math.max(prodByTpl, prodBySitemap, prodByList);
     if (prodCount) {
       const how = prodCount === prodByList && prodByList > Math.max(prodByTpl, prodBySitemap) ? (listPaged(/^(product|service):list$/) ? 'số mục trên trang danh sách × số trang phân trang — ước lượng' : 'số sản phẩm / dịch vụ hiện trên trang danh sách — ít nhất') : prodBySitemap >= prodByTpl ? 'sitemap sản phẩm' : 'nhóm URL có nội dung trang sản phẩm';
@@ -304,7 +304,7 @@ export async function ingest(job, res) {
       featureEv.DATA_PRODUCTS = { codes: [code], best: 'inferred' }; quantities.DATA_PRODUCTS = prodCount;
     }
     const wpPosts = isWp ? [...(res.discovered || []), ...(res.robots_seen || [])].filter((u) => classify(u).template === 'other:d1' && wpPostSlug(u)).length : 0;
-    const postByUrl = Math.max(sumUrls((t) => t.template === 'blog:detail'), wpPosts, Math.round((res.sitemap?.post_urls || 0) / Math.max(1, locales.length >= 2 ? locales.length : 1)));
+    const postByUrl = Math.max(sumUrls((t) => t.template === 'blog:detail'), wpPosts, Math.round((res.sitemap?.post_urls || 0) / nLoc));
     const postByList = listMax(/^blog:list$/);
     const postCount = Math.max(postByUrl, postByList);
     if (postCount) {
@@ -315,11 +315,22 @@ export async function ingest(job, res) {
     const totalUrls = Math.max(res.coverage?.discovered || 0, res.coverage?.estimated_urls || 0);
     let storage = null;
     if (res.metrics) {
-      storage = estimateStorage({ pages: totalUrls, products: prodCount, posts: postCount, imgBytes: res.metrics.img_bytes, imgSized: res.metrics.img_sized });
+      // bản dịch dùng lại ảnh của ngôn ngữ chính → chỉ tính trang của ngôn ngữ chính
+      const locTotal = loc.codes.reduce((n, l) => n + (loc.counts[l] || 0), 0);
+      const mainPages = loc.main && locTotal ? Math.round((totalUrls * (loc.counts[loc.main] || 0)) / locTotal) : totalUrls;
+      storage = estimateStorage({ pages: mainPages, products: prodCount, posts: postCount, imgBytes: res.metrics.img_bytes, imgSized: res.metrics.img_sized });
       const code = await addEv({ url: res.input, kind: 'storage', feature: 'HOSTING_STORAGE', detail: `Dự đoán ~${storage.gb} GB lưu trữ: ${storage.how}`, verification: 'inferred' });
       featureEv.HOSTING_STORAGE = { codes: [code], best: 'inferred' }; quantities.HOSTING_STORAGE = storage.gb;
     }
-    if (featureEv.MULTILANG) quantities.MULTILANG = Math.max(1, (res.metrics?.max_languages || 2) - 1);
+    // Trang đọc được có thể không có nút chọn ngôn ngữ dạng chữ (chỉ cờ / ảnh) → đường dẫn bản dịch trong sitemap cũng là bằng chứng
+    if (!featureEv.MULTILANG && loc.codes.length >= 2) {
+      const name = (l) => (l === 'default' ? 'ngôn ngữ chính (không tiền tố)' : `/${l}/`);
+      const detail = `Web có ${loc.codes.length} ngôn ngữ theo đường dẫn: ${loc.codes.map((l) => `${name(l)} ${(loc.counts[l] || 0).toLocaleString('vi-VN')} trang`).join(', ')}`;
+      const code = await addEv({ url: res.input, kind: 'feature', feature: 'MULTILANG', detail, verification: 'observed' });
+      featureEv.MULTILANG = { codes: [code], best: 'observed', details: [] };
+    }
+    const nLangs = Math.max(res.metrics?.max_languages || 0, loc.codes.length);
+    if (featureEv.MULTILANG) quantities.MULTILANG = Math.max(1, (nLangs || 2) - 1);
     let volumes = { urls: totalUrls, templates: quantities.PAGES ?? null, products: prodCount || 0, posts: postCount || 0, storage };
     // đã "Đếm chính xác" web này → giữ số đếm thật, không thay bằng số ước lượng của lượt quét nhanh
     const exact = JSON.parse((await one('SELECT pricing_json FROM projects WHERE id=?', job.project_id))?.pricing_json || '{}').volumes_exact;

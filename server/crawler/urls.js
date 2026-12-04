@@ -110,6 +110,67 @@ export function groupTemplates(urls) {
   return [...groups.values()];
 }
 
+/**
+ * Kho URL tìm thấy (khóa → URL gốc): giữ tối đa `keep` URL để chọn trang đọc; URL vượt chỉ được đếm
+ * (tối đa `count`) để biết quy mô thật của web mà không phải đọc hết.
+ */
+export function urlStore(keep = 5000, count = 300_000) {
+  const kept = new Map(); const extra = new Map();
+  return {
+    kept, extra,
+    add(key, url) {
+      if (!kept.has(key) && !extra.has(key)) {
+        if (kept.size < keep) kept.set(key, url);
+        else if (extra.size < count) extra.set(key, url);
+      }
+      return kept.get(key) ?? extra.get(key);
+    },
+    get total() { return kept.size + extra.size; },
+  };
+}
+
+// ---------- Web nhiều ngôn ngữ ----------
+// Hai kiểu hay gặp: mọi ngôn ngữ có tiền tố (/vi/abc, /en/abc), hoặc ngôn ngữ chính không tiền tố (/abc ↔ /en/abc).
+const LOCALE_SEG = /^\/([a-z]{2}(?:-[a-z]{2})?)(?=\/|$)/i;
+const DEFAULT_LOCALE = 'default'; // ngôn ngữ chính, đường dẫn không có tiền tố
+const pathOf = (url) => { try { return new URL(url).pathname; } catch { return null; } };
+const trimSlash = (p) => p.replace(/\/+$/, '') || '/';
+
+/**
+ * Thống kê ngôn ngữ theo đường dẫn: { codes, counts, main }. codes có ≥ 2 phần tử nghĩa là web nhiều ngôn ngữ.
+ * Ngôn ngữ không tiền tố chỉ được tính khi đủ nhiều trang /xx/… là bản dịch của trang không tiền tố
+ * (≥ 2 trang và ≥ 30% số trang /xx/) — để nhóm 2 chữ cái không phải ngôn ngữ (vd /xe/…) không bị nhận nhầm.
+ */
+export function localeStats(urls) {
+  const counts = {}; const bare = new Set(); const pref = [];
+  for (const u of urls) {
+    const p = pathOf(u);
+    if (p == null) continue;
+    const m = p.match(LOCALE_SEG);
+    if (m) { const l = m[1].toLowerCase(); counts[l] = (counts[l] || 0) + 1; pref.push([l, trimSlash(p.slice(m[0].length))]); }
+    else bare.add(trimSlash(p));
+  }
+  const mirrored = {};
+  for (const [l, rest] of pref) if (bare.has(rest)) mirrored[l] = (mirrored[l] || 0) + 1;
+  const translated = Object.keys(counts).filter((l) => (mirrored[l] || 0) >= 2 && mirrored[l] >= counts[l] * 0.3);
+  if (translated.length) {
+    counts[DEFAULT_LOCALE] = bare.size;
+    return { codes: [DEFAULT_LOCALE, ...translated], counts, main: DEFAULT_LOCALE };
+  }
+  const codes = Object.keys(counts).filter((l) => counts[l] >= 2);
+  if (codes.length < 2) return { codes: [], counts, main: null };
+  return { codes, counts, main: [...codes].sort((a, b) => counts[b] - counts[a])[0] };
+}
+
+/** Ngôn ngữ của một URL theo thống kê localeStats (null nếu web một ngôn ngữ). */
+export function localeOf(url, stats) {
+  if (!stats?.codes?.length) return null;
+  const m = (pathOf(url) || '').match(LOCALE_SEG);
+  const l = m?.[1].toLowerCase();
+  if (l && stats.codes.includes(l)) return l;
+  return stats.codes.includes(DEFAULT_LOCALE) ? DEFAULT_LOCALE : l || null;
+}
+
 const PRIORITY = ['home', 'product:list', 'product:detail', 'blog:list', 'blog:detail', 'service:list', 'service:detail', 'project:list', 'project:detail', 'contact', 'about', 'cart', 'booking', 'account', 'search', 'recruit', 'policy'];
 
 /** Chọn mẫu đại diện: mỗi nhóm lấy URL ngắn nhất & dài nhất (ít/nhiều nội dung khác nhau), tổng ≤ max. */

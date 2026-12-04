@@ -134,7 +134,10 @@ export function detectInPage() {
   const hreflang = [...new Set(qa('link[rel=alternate][hreflang]').map((l) => (l.getAttribute('hreflang') || '').toLowerCase().split('-')[0]).filter((x) => x && x !== 'x'))];
   const LANG_TEXT = /^(en|vi|vn|ja|jp|ko|kr|zh|cn|fr|de|th|english|tiếng việt|tiếng anh|vietnamese|日本語|한국어|中文|français|deutsch)$/i;
   const langLinks = links.filter((l) => same(l) && (LANG_TEXT.test(l.text) || /^\/(en|vi|vn|ja|jp|ko|kr|zh|cn|fr|de|th)(\/|$)|[?&](lang|language|hl)=/.test(l.path)));
-  const langCodes = [...new Set(langLinks.map((l) => (l.path.match(/^\/([a-z]{2})(\/|$)/) || l.path.match(/[?&](?:lang|language|hl)=([a-z]{2})/) || [])[1] || l.text.toLowerCase()))];
+  const linkCodes = [...new Set(langLinks.map((l) => (l.path.match(/^\/([a-z]{2})(\/|$)/) || l.path.match(/[?&](?:lang|language|hl)=([a-z]{2})/) || [])[1] || l.text.toLowerCase()))];
+  // Nút chọn ngôn ngữ thường chỉ là cờ / ảnh trỏ sang ngôn ngữ KHÁC (vd trang "/" có cờ Anh → "/en/") → cộng ngôn ngữ của trang đang xem
+  const pageCode = (location.pathname.match(/^\/([a-z]{2})(\/|$)/) || [])[1] || (document.documentElement.lang || '').slice(0, 2).toLowerCase() || 'page';
+  const langCodes = linkCodes.length && !linkCodes.includes(pageCode) ? [...linkCodes, pageCode] : linkCodes;
   if (hreflang.length > 1) add('MULTILANG', `hreflang: ${hreflang.join(', ')}`);
   else if (langLinks.length && (langCodes.length >= 2 || langLinks.some((l) => LANG_TEXT.test(l.text)))) add('MULTILANG', `Nút chuyển ngôn ngữ: ${langLinks.slice(0, 3).map((l) => l.text || l.u.pathname).join(', ')}`);
 

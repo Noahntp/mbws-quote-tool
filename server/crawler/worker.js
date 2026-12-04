@@ -7,7 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { launchChromium, devicesPreset, IS_SERVERLESS } from './browser.js';
-import { normalizeInput, normalizeUrl, isHtmlCandidate, sameSite, dedupeKey, groupTemplates, sampleUrls, parseRobots, robotsAllows, classify } from './urls.js';
+import { normalizeInput, normalizeUrl, isHtmlCandidate, sameSite, dedupeKey, groupTemplates, sampleUrls, parseRobots, robotsAllows, classify, localeStats, localeOf, urlStore } from './urls.js';
 import { assertPublicUrl, assertPublicHost, safeFetchText } from './ssrf.js';
 import { detectInPage } from './detect.js';
 import { layoutSignatureInPage, clusterLayouts } from './layout.js';
@@ -94,7 +94,11 @@ fs.mkdirSync(cfg.assetDir, { recursive: true });
   } catch (e) { result.robots = { status: 'error', error: e.message }; }
   if (result.robots.status === 'server_error') return finish(false, 'robots.txt trả lỗi 5xx — theo RFC 9309 tạm coi như cấm toàn bộ; thử lại sau.');
 
-  const discovered = new Map(); // dedupeKey → url
+  // Giữ 5.000 URL để chọn trang đọc; URL vượt chỉ đếm (theo nhóm mẫu, ngôn ngữ) để biết quy mô thật —
+  // sitemap một tệp có thể chứa hàng chục nghìn URL (vd 21.059 URL song ngữ).
+  const store = urlStore(5000, 300_000);
+  const discovered = store.kept; // dedupeKey → url (được chọn để đọc)
+  const counted = store.extra; // dedupeKey → url (chỉ đếm)
   const addUrl = (raw, base) => {
     const u = normalizeUrl(raw, base);
     if (!u || !sameSite(u, rootHost) || !isHtmlCandidate(u) || classify(u).kind === 'junk') return; // bỏ đường dẫn rác của CMS cũ
@@ -106,8 +110,7 @@ fs.mkdirSync(cfg.assetDir, { recursive: true });
     }
     const k = dedupeKey(u);
     const key = k.replace(/^(https?:\/\/)www\./, '$1'); // www.x.vn và x.vn là một trang
-    if (!discovered.has(key) && discovered.size < 5000) discovered.set(key, u); // giữ đường dẫn gốc để mở đúng trang
-    return discovered.get(key);
+    return store.add(key, u); // giữ đường dẫn gốc để mở đúng trang
   };
   const sitemapOf = new Map(); // URL → tên file sitemap chứa nó
   const robotsSeen = new Map(); // liên kết thấy trên trang đã đọc nhưng robots.txt không cho máy quét vào — chỉ dùng để đếm
@@ -134,11 +137,15 @@ fs.mkdirSync(cfg.assetDir, { recursive: true });
         urlsetCount++; urlsetLocs += locs.length;
         const name = sm.split('/').pop().toLowerCase(); locs.forEach((l) => { const k = addUrl(l); if (k) sitemapOf.set(k, name); });
       }
-      result.sitemap = { ...result.sitemap, status: 'found', urls: discovered.size };
+      result.sitemap = { ...result.sitemap, status: 'found', urls: discovered.size + counted.size };
     }
     if (result.sitemap.status !== 'found') result.sitemap = { status: 'not_found', urls: 0 };
     // Sitemap chính liệt kê N sitemap con mà mới đọc được vài cái → ước lượng tổng URL = N × trung bình URL/sitemap con
     if (childSitemaps > urlsetCount && urlsetCount) result.sitemap.estimated_urls = Math.min(5_000_000, Math.round((urlsetLocs / urlsetCount) * childSitemaps));
+    if (counted.size) { // đọc đủ sitemap nhưng vượt 5.000 URL → quy mô thật là tổng số URL đếm được
+      result.sitemap.beyond_cap = counted.size;
+      result.sitemap.estimated_urls = Math.max(result.sitemap.estimated_urls || 0, discovered.size + counted.size);
+    }
     result.sitemap.child_sitemaps = childSitemaps;
   } catch (e) { result.sitemap = { status: 'error', error: e.message }; }
 
@@ -346,14 +353,20 @@ fs.mkdirSync(cfg.assetDir, { recursive: true });
   log('done', visited.size);
   result.discovered = [...discovered.values()];
   // đếm mẫu trang / sản phẩm / bài viết gồm cả liên kết robots.txt cấm vào (thấy trên trang đã đọc, không truy cập)
-  const seenOnly = [...robotsSeen.entries()].filter(([k]) => !discovered.has(k)).map(([, u]) => u);
+  const seenOnly = [...robotsSeen.entries()].filter(([k]) => !discovered.has(k) && !counted.has(k)).map(([, u]) => u);
   result.robots_seen = seenOnly;
-  const groupsFinal = groupTemplates([...result.discovered, ...seenOnly]);
+  // nhóm mẫu & số URL tính trên toàn bộ URL đã biết (kể cả phần vượt 5.000 chỉ đếm, không đọc)
+  const allUrls = [...result.discovered, ...seenOnly, ...counted.values()];
+  const loc = localeStats(allUrls);
+  result.locales = loc;
+  const groupsFinal = groupTemplates(allUrls);
   result.templates = groupsFinal.map((g) => {
     const sampled = result.pages.filter((p) => !p.error && classify(p.url).template === g.template);
     const kinds = sampled.map((p) => p.page_kind).filter(Boolean);
     const detected = kinds.length && kinds.filter((k) => k === kinds[0]).length * 2 >= sampled.length ? kinds[0] : null;
-    return { template: g.template, kind: g.kind, url_count: g.urls.length, examples: g.urls.slice(0, 5), sampled: sampled.length, detected };
+    // web nhiều ngôn ngữ: số URL thuộc ngôn ngữ chính (bản dịch không tính thêm sản phẩm / bài viết / mẫu trang)
+    const main_count = loc.main ? g.urls.filter((u) => localeOf(u, loc) === loc.main).length : undefined;
+    return { template: g.template, kind: g.kind, url_count: g.urls.length, main_count, examples: g.urls.slice(0, 5), sampled: sampled.length, detected };
   });
   // Bố cục theo cấu trúc trang thật + nhóm URL chưa kịp quét (mỗi nhóm coi như có thể là 1 bố cục riêng)
   const lay = clusterLayouts(result.pages);

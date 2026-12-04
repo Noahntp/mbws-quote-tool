@@ -8,6 +8,8 @@
 //  4. Sale chỉnh được từng tiêu chí khi số đo chưa chuẩn (có lưu lịch sử); luôn kèm phương án tiết kiệm.
 // Ngưỡng là GIẢ ĐỊNH hiệu chỉnh trên 8 web thật (11/2026) — chỉnh tại RUBRIC / LEVEL_FROM.
 
+import { localeStats } from './crawler/urls.js';
+
 const NAMES = { 1: 'Tối giản', 2: 'Cơ bản', 3: 'Tiêu chuẩn', 4: 'Mở rộng', 5: 'Nâng cao', 6: 'Phức tạp', 7: 'Chuyên sâu', 8: 'Cao cấp' };
 const fmt = (n) => Number(n || 0).toLocaleString('vi-VN');
 
@@ -56,10 +58,12 @@ export function measureFromScan(res) {
   const discovered = res.coverage?.discovered || 0;
   const est = res.coverage?.estimated_urls || 0;
   const sitemapOk = res.sitemap?.status === 'found';
+  // số ngôn ngữ: lấy số lớn hơn giữa trang đọc được (hreflang / nút chọn) và đường dẫn bản dịch (/en/…) trong sitemap
+  const urlLangs = (res.locales || localeStats(res.discovered || [])).codes.length;
   return {
     scale: Math.max(discovered, est),
     scale_src: est > discovered ? 'ước lượng theo sitemap' : sitemapOk ? 'theo sitemap' : 'tìm thấy khi quét — không đọc được sitemap, có thể nhiều hơn',
-    ui: m.max_elements || 0, menu: m.max_nav_links || 0, languages: m.max_languages || 0,
+    ui: m.max_elements || 0, menu: m.max_nav_links || 0, languages: Math.max(m.max_languages || 0, urlLangs),
     platform: m.framework ? 1 : 0, platform_name: m.framework || null, pages_measured: m.pages || 0,
   };
 }
