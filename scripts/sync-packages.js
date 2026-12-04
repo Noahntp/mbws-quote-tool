@@ -22,19 +22,32 @@ export function parseVnd(text) {
 const num = (s) => Number(s.replace(',', '.'));
 const lines = (t) => t.split('\n').map((s) => s.trim()).filter(Boolean);
 
-// Thẻ gói (HERO / ZERO): code, tên, giá, gia hạn, hosting, SP, bài viết, nhu cầu, giá trị
-function parseHeroCard(text) {
+// Phí gia hạn: "1.200.000₫/năm" (dưới nhãn "Gia hạn:") hoặc "1.750.000₫/tháng" (dưới nhãn "Gia hạn từ:", HERO 6–8)
+export function parseRenewal(text, label = '') {
+  const v = parseVnd(text);
+  if (!v) return null;
+  const period = /\/\s*tháng/i.test(text) ? 'month' : 'year';
+  // \b của JS không nhận chữ có dấu ("từ") → tự so ranh giới bằng khoảng trắng / dấu hai chấm
+  return { amount: v.min, period, from: /(?:^|\s)từ(?=[\s:]|$)/i.test(`${label} ${text}`), per_year: period === 'month' ? v.min * 12 : v.min };
+}
+
+// Thẻ gói (HERO / ZERO): code, tên, giá, gia hạn, hosting, SP, bài viết, đơn vị tin, nhu cầu, giá trị
+export function parseHeroCard(text) {
   const L = lines(text);
   const code = L[0];
-  const iPrice = L.indexOf('GIÁ ĐẦU TƯ BAN ĐẦU');
+  // nhãn giá trên thẻ: "ĐĂNG KÝ MỚI" (từ 12/2026), trước đó "GIÁ ĐẦU TƯ BAN ĐẦU"
+  const iPrice = L.findIndex((s) => s === 'ĐĂNG KÝ MỚI' || s === 'GIÁ ĐẦU TƯ BAN ĐẦU');
+  if (iPrice < 0) return { code, price: null };
   const name = L[1];
   const tagline = iPrice > 2 ? L[2] : null;
   const price = parseVnd(L[iPrice + 1]);
-  const iRenew = L.indexOf('Gia hạn:');
-  const renewal = parseVnd(L[iRenew + 1]);
-  const hosting = L[iRenew + 2];
+  const iRenew = L.findIndex((s) => /^Gia hạn( từ)?:$/.test(s));
+  const renewal = iRenew < 0 ? null : parseRenewal(L[iRenew + 1], L[iRenew]);
+  const hosting = iRenew < 0 ? null : L[iRenew + 2];
   const products = (L.find((s) => s.startsWith('📦')) || '').replace('📦', '').trim();
   const posts = (L.find((s) => s.startsWith('📝')) || '').replace('📝', '').trim();
+  // hạn mức chung SP + bài viết (vd ZERO 1: 30 + 100 = "130 đơn vị tin")
+  const newsUnits = L.find((s) => /đơn vị tin$/.test(s)) || null;
   const iNeed = L.findIndex((s) => s === 'NHU CẦU' || s === 'ĐỐI TƯỢNG');
   const iVal = L.indexOf('GIÁ TRỊ');
   const need = L.slice(iNeed + 1, iVal).join(' ');
@@ -43,13 +56,23 @@ function parseHeroCard(text) {
     if (/^\d+$/.test(L[i]) && L[i + 1]) { values.push(L[i + 1]); i++; }
     else if (L[i].startsWith('⚡') || L[i].startsWith('+ (')) break;
   }
-  return { code, name, tagline, price, renewal_per_year: renewal?.min ?? null, hosting, products, posts, need, highlights: values };
+  return {
+    code, name, tagline, price,
+    renewal_per_year: renewal?.per_year ?? null,
+    renewal: renewal && { amount: renewal.amount, period: renewal.period, from: renewal.from },
+    hosting, products, posts, news_units: newsUnits, need, highlights: values,
+  };
 }
 
-async function scrapeHeroLine(page, tabLabel) {
-  if (tabLabel) {
-    await page.getByText(tabLabel, { exact: true }).first().click();
-    await page.waitForTimeout(2000);
+// Trang chi tiết gói hiển thị một dòng (ZERO hoặc HERO) tùy nút chuyển. Nút nằm trong thanh dính và bị ẩn
+// khi chưa cuộn tới nên Playwright không bấm được → bấm bằng JS rồi chờ thẻ gói đầu tiên đổi sang đúng dòng.
+async function scrapeHeroLine(page, line) {
+  const showing = () => page.evaluate(() => document.querySelector('.hero-col')?.innerText.trim().split('\n')[0] || '');
+  if (!(await showing()).startsWith(line)) {
+    const clicked = await page.evaluate((id) => { const b = document.getElementById(id); b?.click(); return !!b; }, `btn-switch-to-${line.toLowerCase()}`);
+    if (!clicked) await page.getByText(`WEB ${line}`, { exact: true }).first().click({ force: true });
+    await page.waitForFunction((l) => document.querySelector('.hero-col')?.innerText.trim().startsWith(l), line, { timeout: 20000 });
+    await page.waitForTimeout(1000);
   }
   return page.evaluate(() => {
     const cards = [...document.querySelectorAll('.hero-col')].map((c) => c.innerText);
@@ -102,6 +125,34 @@ function parseAudit(text) {
   return out;
 }
 
+// Bảng "Mua thêm mail": mua thêm hạn mức email tự động, trả theo năm. Bảng nằm trong popup (ẩn) nên đọc textContent.
+async function scrapeMailAddons(page) {
+  const rows = await page.evaluate(() => {
+    const t = [...document.querySelectorAll('table')].find((x) => x.rows[0]?.cells.length === 4 && /^Mua thêm mail/i.test(x.rows[0].cells[0].textContent.trim()));
+    return t ? [...t.rows].slice(1).map((r) => [...r.cells].map((c) => c.textContent.replace(/\s+/g, ' ').trim())) : [];
+  });
+  const int = (s) => Number(String(s).replace(/[.,\s]/g, ''));
+  const fmt = (n) => n.toLocaleString('vi-VN');
+  return rows.map(([name, month, year, price]) => {
+    const no = name.match(/(\d+)/)?.[1];
+    const tr = String(price).match(/([\d.,]+)\s*triệu/i);
+    if (!no || !tr || !int(month)) return null;
+    return { code: `ADD_EMAIL_${no}`, name: `Mua thêm email tự động – ${name}: ${fmt(int(month))} email/tháng (${fmt(int(year))}/năm)`, price: Math.round(num(tr[1]) * 1e6), unit: 'năm', recurring: 'yearly', source: 'Bảng "Mua thêm mail" trang chi tiết gói' };
+  }).filter(Boolean);
+}
+
+// Giá add-on niêm yết ngay trong tên tiêu chí, vd "Nâng cấp số lượng sản phẩm: 500.000đ/20 sản phẩm"; không đọc được → giá mặc định
+function titlePrice(line, prefix, fallback) {
+  const m = line.criteria.find((c) => c.title.startsWith(prefix))?.title.match(/([\d.]+)\s*(?:đ|₫)/);
+  return m ? Number(m[1].replace(/\./g, '')) : fallback;
+}
+// Giá trong ô bảng tiêu chí của gói, vd ZERO 1 "Kết nối phần mềm ... Omni" = "500.000₫"
+function cellPrice(line, prefix, fallback) {
+  const c = line.criteria.find((x) => x.title.startsWith(prefix));
+  const v = c && line.packages.map((p) => parseVnd(p.features?.[c.no])?.min).find((x) => x > 0);
+  return v || fallback;
+}
+
 // innerText đã bỏ dòng trống và khoảng trắng đầu/cuối dòng để regex ổn định
 const bodyText = async (page) => '\n' + lines(await page.evaluate(() => document.body.innerText)).join('\n') + '\n';
 
@@ -117,10 +168,12 @@ export async function syncPackages({ log = console.log } = {}) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     const heroUrl = BASE + '/web-hero/chi-tiet-7-goi-web-hero';
     await gotoText(page, '/web-hero/chi-tiet-7-goi-web-hero');
-    const hero = buildLine('WEB_HERO', 'Web HERO (thiết kế website, đầu tư một lần)', heroUrl, await scrapeHeroLine(page));
+    const hero = buildLine('WEB_HERO', 'Web HERO (thiết kế website, đầu tư một lần)', heroUrl, await scrapeHeroLine(page, 'HERO'));
     log(`HERO: ${hero.packages.length} gói, ${hero.criteria.length} tiêu chí`);
-    const zero = buildLine('WEB_ZERO', 'Web ZERO (website khởi đầu, đầu tư một lần)', heroUrl, await scrapeHeroLine(page, 'WEB ZERO'));
+    const zero = buildLine('WEB_ZERO', 'Web ZERO (website khởi đầu, đầu tư một lần)', heroUrl, await scrapeHeroLine(page, 'ZERO'));
     log(`ZERO: ${zero.packages.length} gói, ${zero.criteria.length} tiêu chí`);
+    const mail = await scrapeMailAddons(page);
+    log(`Mua thêm mail: ${mail.length} mức`);
 
     await gotoText(page, '/web-care');
     const care = { id: 'WEB_CARE', title: 'Web Care (chăm sóc website, trả hàng tháng)', source_url: BASE + '/web-care', unit: 'monthly', packages: parseCare(await bodyText(page)), criteria: [] };
@@ -137,9 +190,10 @@ export async function syncPackages({ log = console.log } = {}) {
       captured_at: new Date().toISOString(),
       note: 'Giá niêm yết công khai trên matbao.ws tại thời điểm đồng bộ, chưa gồm VAT. Đây là bảng giá bán (đã gồm lợi nhuận), dùng cho chế độ tính giá theo bảng giá bán.',
       addons: [
-        { code: 'ADD_PRODUCTS_20', name: 'Nâng cấp thêm 20 sản phẩm (gia hạn hằng năm)', price: 500000, unit: '20 sản phẩm', recurring: 'yearly', source: '#8 bảng so sánh' },
-        { code: 'ADD_POSTS_200', name: 'Nâng cấp thêm 200 bài viết (gia hạn hằng năm)', price: 500000, unit: '200 bài', recurring: 'yearly', source: '#9 bảng so sánh' },
-        { code: 'ADD_OMNI', name: 'Kết nối phần mềm đa kênh Omni (gói ZERO 1–4)', price: 500000, unit: 'lần', recurring: null, source: '#18 bảng so sánh ZERO' },
+        { code: 'ADD_PRODUCTS_20', name: 'Nâng cấp thêm 20 sản phẩm (gia hạn hằng năm)', price: titlePrice(hero, 'Nâng cấp số lượng sản phẩm', 500000), unit: '20 sản phẩm', recurring: 'yearly', source: '#8 bảng so sánh' },
+        { code: 'ADD_POSTS_200', name: 'Nâng cấp thêm 200 bài viết (gia hạn hằng năm)', price: titlePrice(hero, 'Nâng cấp số lượng bài viết', 500000), unit: '200 bài', recurring: 'yearly', source: '#9 bảng so sánh' },
+        { code: 'ADD_OMNI', name: 'Kết nối phần mềm đa kênh Omni (gói ZERO 1–4)', price: cellPrice(zero, 'Kết nối phần mềm quản lý bán hàng đa kênh Omni', 500000), unit: 'lần', recurring: null, source: '#18 bảng so sánh ZERO' },
+        ...mail,
       ],
       lines: all,
     };
