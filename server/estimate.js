@@ -111,10 +111,12 @@ export function coverage(catalog, packagesData, ctx, feature, qty) {
       note: `Sitemap S${lv} ~${cap} mẫu trang, vượt ${over} → ${over} × ${unit.toLocaleString('vi-VN')} ₫ (giá gói ÷ ${cap} mẫu trang)` };
   }
   if (feature.capacity === 'hosting') {
-    // Gói ZERO/HERO 1–5 ghi rõ GB; HERO 6–8 "Theo dự án" → tính như mức cao nhất có niêm yết, phần vượt mua thêm
+    // Gói ZERO/HERO 1–5 ghi rõ GB; HERO 6–8 "Theo dự án" → mốc GB của matbao.ws (hosting_gb: 10 / 15 / 20 GB);
+    // dữ liệu gói cũ chưa có mốc → tính như mức cao nhất có niêm yết. Phần vượt mua thêm.
     const listed = gbOf(ctx.pkg.hosting);
-    const cap = listed ?? Math.max(0, ...packageList(packagesData).map((c) => gbOf(c.pkg.hosting) ?? 0));
-    const capNote = listed != null ? `Gói gồm ${cap} GB hosting` : `Hosting "${ctx.pkg.hosting || 'theo dự án'}" — tính như ${cap} GB`;
+    const project = listed == null && Number(ctx.pkg.hosting_gb) > 0 ? Number(ctx.pkg.hosting_gb) : null;
+    const cap = listed ?? project ?? Math.max(0, ...packageList(packagesData).map((c) => gbOf(c.pkg.hosting) ?? 0));
+    const capNote = listed != null ? `Gói gồm ${cap} GB hosting` : `Hosting "${ctx.pkg.hosting || 'theo dự án'}" — tính ${project != null ? '' : 'như '}${cap} GB${project != null ? ' (mốc của matbao.ws)' : ''}`;
     if (qty <= cap) return { status: 'included', capacity: cap, note: capNote };
     const ad = addons.find((a) => a.code === 'ADD_HOSTING_1GB');
     const n = Math.ceil(qty - cap - 1e-9);

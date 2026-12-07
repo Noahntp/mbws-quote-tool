@@ -82,7 +82,7 @@ test('2 web mẫu: happyrice (bán hàng, 1 ngôn ngữ) ra đúng gói HERO 1; 
   assert.ok(wana.addons.some((a) => a.code === 'ADD_LANGUAGE'), 'phải tính phần dựng nội dung tiếng Anh');
 });
 
-test('dung lượng hosting: gói gồm sẵn GB, vượt thì mua thêm theo GB; "Theo dự án" tính như mức cao nhất', async () => {
+test('dung lượng hosting: gói gồm sẵn GB, vượt thì mua thêm theo GB; "Theo dự án" theo mốc matbao.ws (HERO 6/7/8 = 10/15/20 GB)', async () => {
   const { gbOf, applyPackage } = await import('../server/estimate.js');
   assert.equal(gbOf('0.5 GB'), 0.5); assert.equal(gbOf('4,5 GB'), 4.5); assert.equal(gbOf('Theo dự án'), null);
   const pk = { ...packages, addons: [...packages.addons, { code: 'ADD_HOSTING_1GB', name: 'Thêm 1 GB hosting', price: 500000, unit: '1 GB', recurring: 'yearly' }] };
@@ -92,8 +92,15 @@ test('dung lượng hosting: gói gồm sẵn GB, vượt thì mua thêm theo GB
   const z1 = c('ZERO 1', 2); // gói 1,2 GB, cần 2 GB → thiếu 0,8 → mua thêm 1 GB (làm tròn lên)
   assert.equal(z1.status, 'paid_addon'); assert.equal(z1.addons[0].qty, Math.ceil(2 - gbIn('ZERO 1')));
   assert.equal(c('HERO 5', 8).status, 'included');
-  const h7 = c('HERO 7', 10); // "Theo dự án" → như 8 GB
-  assert.equal(h7.status, 'paid_addon'); assert.equal(h7.addons[0].qty, 2);
+  assert.equal(c('HERO 8', 20).status, 'included'); // matbao.ws: HERO 8 "Theo dự án" = 20 GB (phutungotovietnam ~20 GB)
+  assert.equal(c('HERO 7', 15).status, 'included');
+  const h7 = c('HERO 7', 18); // 15 GB, cần 18 → mua thêm 3 GB
+  assert.equal(h7.status, 'paid_addon'); assert.equal(h7.addons[0].qty, 3);
+  assert.match(h7.note, /mốc của matbao\.ws/);
+  // dữ liệu gói đồng bộ trước khi có mốc (không có hosting_gb) → như mức cao nhất có niêm yết (8 GB)
+  const old = structuredClone(pk); for (const l of old.lines) for (const p of l.packages) delete p.hosting_gb;
+  const o7 = coverage(catalog, old, findPackage(old, 'HERO 7'), f, 10);
+  assert.equal(o7.status, 'paid_addon'); assert.equal(o7.addons[0].qty, 2);
   assert.equal(coverage(catalog, packages, findPackage(packages, 'ZERO 1'), f, 3).status, 'not_included'); // chưa có giá mua thêm → không tự cộng 0đ
   // không có đầu việc nhưng vẫn cộng add-on khi áp gói
   const reqs = [{ id: 1, code: 'R1', feature: 'HOSTING_STORAGE', quantity: 3, decision: 'include' }];
