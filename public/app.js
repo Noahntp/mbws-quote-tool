@@ -260,7 +260,8 @@ function fitCardHtml(P, pkg, reqBy, covOf, blocked) {
   const why = [
     qtyOf('DATA_PRODUCTS') && `~${num(qtyOf('DATA_PRODUCTS'), 0)} sản phẩm`,
     qtyOf('DATA_POSTS') && `~${num(qtyOf('DATA_POSTS'), 0)} bài viết`,
-    sLevel && `bố cục S${sLevel} – ${LEVEL_NAME[sLevel]} (~${num(pages, 0)} mẫu trang)`,
+    // bố cục theo matbao.ws → ghi số trang matbao.ws đếm (giống câu giải thích trên matbao.ws)
+    sLevel && `bố cục S${sLevel} – ${LEVEL_NAME[sLevel]} (~${S.quick?.mbws?.s === sLevel && S.quick.mbws.pages ? `${num(S.quick.mbws.pages, 0)} trang` : `${num(pages, 0)} mẫu trang`})`,
     mLevel && `giao diện M${mLevel} – ${LEVEL_NAME[mLevel]}`,
     qtyOf('HOSTING_STORAGE') && `~${num(qtyOf('HOSTING_STORAGE'), 1)} GB dữ liệu`,
     langs > 1 && `${langs} ngôn ngữ`,
@@ -289,7 +290,7 @@ function fitCardHtml(P, pkg, reqBy, covOf, blocked) {
       <div class="fit-box"><div class="fit-label">6. Tính năng</div>
         <button class="fit-feat" data-act="gotoFeats">${nFeat} tính năng ▾</button></div>
     </div>
-    ${why.length ? `<div class="fit-why"><b>💡 Vì sao đề xuất gói này</b>${dom ? `Qua phân tích ${esc(domainLabel(dom))}` : 'Theo yêu cầu đã chọn'}: ${why.join(', ')}. Đây là kết quả sơ bộ, trao đổi thêm với khách để chốt gói.</div>` : ''}
+    ${why.length ? `<div class="fit-why"><b>💡 Vì sao đề xuất gói này</b>${dom ? `Qua phân tích ${esc(domainLabel(dom))}${S.quick?.mbws ? ' (theo matbao.ws)' : ''}` : 'Theo yêu cầu đã chọn'}: ${why.join(', ')}. Đây là kết quả sơ bộ, trao đổi thêm với khách để chốt gói.</div>` : ''}
   </div>`;
 }
 
@@ -454,7 +455,7 @@ function scannerHtml() {
 function volumesHtml(V) {
   if (!V) return '';
   const st = V.storage; const a = V.exact ? '' : '~';
-  return `<p class="small muted" style="margin:6px 0 0">Tự điền từ web mẫu${V.exact ? ' (số sản phẩm, bài viết, dung lượng: <b>đếm đủ toàn bộ web</b>)' : ''}: ${num(V.urls, 0)} trang (${num(V.templates || 0, 0)} mẫu trang) · ${a}${num(V.products, 0)} sản phẩm/dịch vụ · ${a}${num(V.posts, 0)} bài viết${st ? ` · ${st.exact ? 'đo thật' : 'dự đoán'} <b>${num(st.gb, 1)} GB</b> lưu trữ <span title="${esc(st.how)}" style="cursor:help;text-decoration:underline dotted">(cách tính)</span>` : ''}. Sửa ô nào thì giữ số đã sửa khi quét lại.</p>`;
+  return `<p class="small muted" style="margin:6px 0 0">Tự điền từ web mẫu${V.exact ? ' (số sản phẩm, bài viết, dung lượng: <b>đếm đủ toàn bộ web</b>)' : V.source === 'matbao.ws' ? ` (sản phẩm, bài viết, dung lượng, bố cục: <b>theo matbao.ws</b>; công cụ tự đo ~${num(V.own?.products || 0, 0)} SP, ~${num(V.own?.posts || 0, 0)} bài)` : ''}: ${num(V.urls, 0)} trang (${num(V.templates || 0, 0)} mẫu trang) · ${a}${num(V.products, 0)} sản phẩm/dịch vụ · ${a}${num(V.posts, 0)} bài viết${st ? ` · ${st.exact ? 'đo thật' : 'dự đoán'} <b>${num(st.gb, 1)} GB</b> lưu trữ <span title="${esc(st.how)}" style="cursor:help;text-decoration:underline dotted">(cách tính)</span>` : ''}. Sửa ô nào thì giữ số đã sửa khi quét lại.</p>`;
 }
 const fmtUtc = (s) => { const t = Date.parse(String(s || '').replace(' ', 'T') + 'Z'); return Number.isFinite(t) ? new Date(t).toLocaleString('vi-VN', { dateStyle: 'short', timeStyle: 'short' }) : ''; };
 const DEEP_VIA = { wp: 'lớp trang WordPress', schema: 'dữ liệu cấu trúc (schema / Open Graph)', layout: 'khối chi tiết sản phẩm', date: 'ngày đăng bài', url: 'đường dẫn', cart: 'nút mua + giá' };
@@ -521,11 +522,14 @@ function measureTableHtml(Q) {
   const row = (x) => `<tr><td><b>${esc(x.title)}</b><div class="small muted">${esc(x.how)}</div></td><td>${esc(x.value)}</td>
     <td><select data-measure="${x.key}" ${edit ? '' : 'disabled'} title="Chỉnh khi số đo chưa chuẩn (vd. sitemap không đọc được)">${(R[x.key]?.bands || []).map((b, i) => `<option value="${i}" ${i === x.band ? 'selected' : ''}>${esc(b.label)}${i === x.auto_band ? ' · số đo' : ''}</option>`).join('')}</select>${x.overridden ? ` ${chip('✎ sale chỉnh', 'warn')}` : ''}</td>
     <td class="n">${x.pts}</td></tr>`;
-  return `<details class="measure"><summary style="padding:4px 0"><b>📐 Độ phức tạp giao diện: M${c.level} · ${esc(c.name)}</b> <span class="muted small">(${c.score}/${c.max} điểm · bấm xem chi tiết)</span>${c.enterprise ? ' · Enterprise' : ''}</summary>
+  // mức M đang áp dụng lấy theo matbao.ws (nếu có) — bảng đo của công cụ chỉ để tham khảo / sale chỉnh
+  const mb = Q.mbws?.m && Q.design_level === Q.mbws.m ? Q.mbws : null;
+  const head = mb ? `📐 Giao diện: M${mb.m} · ${esc(LEVEL_NAME[mb.m])} <span class="chip ok small">theo matbao.ws</span>` : `📐 Độ phức tạp giao diện: M${c.level} · ${esc(c.name)}`;
+  return `<details class="measure"><summary style="padding:4px 0"><b>${head}</b> <span class="muted small">(${mb ? `bảng đo của công cụ: M${c.level}, ` : ''}${c.score}/${c.max} điểm · bấm xem chi tiết)</span>${c.enterprise ? ' · Enterprise' : ''}</summary>
     <div class="tablewrap" style="margin-top:8px"><table class="rubric"><thead><tr><th>Tiêu chí</th><th>Đo được trên web mẫu</th><th>Mức</th><th class="n">Điểm</th></tr></thead><tbody>${c.rows.map(row).join('')}</tbody></table></div>
     <div class="row" style="margin-top:8px;gap:8px;align-items:center"><label class="small">Mức áp dụng
       <select data-qlevel ${edit ? '' : 'disabled'} title="Nâng khi web mẫu đầu tư thiết kế hơn số đo">${[1, 2, 3, 4, 5, 6, 7, 8].map((m) => `<option value="${m}" ${m === (Q.design_level || c.level) ? 'selected' : ''}>M${m} – ${LEVEL_NAME[m]}${m === c.level ? ' (theo đo lường)' : ''}</option>`).join('')}</select></label>
-      ${Q.design_level && Q.design_level !== c.level ? chip(`sale chọn M${Q.design_level}, đo được M${c.level}`, 'warn') : ''}</div>
+      ${Q.design_level && Q.design_level !== c.level ? (mb ? chip(`matbao.ws: M${mb.m}, bảng đo: M${c.level}`, 'ok') : chip(`sale chọn M${Q.design_level}, đo được M${c.level}`, 'warn')) : ''}</div>
     <p class="small muted" style="margin:6px 0 0">Thang: ${esc(c.scale_text || '')}. Tính năng, số trang, số sản phẩm đã tính trong gói — không cộng lại vào điểm này.</p></details>`;
 }
 

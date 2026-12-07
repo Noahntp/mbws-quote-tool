@@ -10,6 +10,7 @@ import { waitUntil } from '@vercel/functions';
 import { one, all, run, tx, audit, DATA_DIR, ROOT, loadJson, IS_SERVERLESS, IS_PG } from './db.js';
 import { assessComplexity, measureFromScan } from './complexity.js';
 import { estimateStorage } from './volume.js';
+import { fetchMbwsScan } from './mbws-scan.js';
 import { classify, domainOf, localeStats, localeOf } from './crawler/urls.js';
 
 const MAX_ATTEMPTS = 2;
@@ -85,6 +86,8 @@ export async function processNext() {
   try {
     const r = await one('SELECT * FROM analysis_runs WHERE id=?', job.run_id);
     console.log(`[quét] bắt đầu #${r.id} ${r.url}`);
+    // đánh giá của matbao.ws chạy song song với lượt quét (không làm chậm thêm); lỗi → null, dùng số tự đo
+    const mbws = fetchMbwsScan(r.url);
     const result = await executeRun(r);
     if (!result.ok && result.block_kind && IS_SERVERLESS && !process.env.SCAN_WORKER && (await scanWorkerKnown())) {
       const why = `Chờ bộ quét Việt Nam: máy chủ Vercel (Mỹ) bị web chặn — ${String(result.fatal || '').slice(0, 160)}`;
@@ -95,6 +98,8 @@ export async function processNext() {
     }
     const h0 = result.pages?.[0];
     console.log(`[quét] xong #${r.id}: ${result.ok ? 'ok' : 'lỗi ' + (result.fatal || '')}, ${(result.pages || []).length} trang, ${(result.discovered || []).length} URL, ${Math.round((Date.now() - t0) / 1000)}s${h0 ? ` | trang chủ: ${h0.status ?? '-'} "${(h0.title || '').slice(0, 60)}" ${h0.final_url || ''}${h0.blocked ? ' [chặn: ' + h0.blocked + ']' : ''}` : ''}`);
+    result.mbws = await mbws;
+    if (result.mbws) console.log(`[quét] #${r.id} matbao.ws: M${result.mbws.m ?? '?'} S${result.mbws.s ?? '?'}, ${result.mbws.products ?? '?'} SP, ${result.mbws.posts ?? '?'} bài, ${result.mbws.hosting_gb ?? '?'} GB`);
     await ingest(r, result);
     const st = (await one('SELECT status FROM analysis_runs WHERE id=?', job.run_id))?.status;
     await run('UPDATE job_queue SET status=?, locked_at=NULL WHERE run_id=?', st === 'failed' ? 'failed' : 'done', job.run_id);
@@ -331,7 +336,29 @@ export async function ingest(job, res) {
     }
     const nLangs = Math.max(res.metrics?.max_languages || 0, loc.codes.length);
     if (featureEv.MULTILANG) quantities.MULTILANG = Math.max(1, (nLangs || 2) - 1);
-    let volumes = { urls: totalUrls, templates: quantities.PAGES ?? null, products: prodCount || 0, posts: postCount || 0, storage };
+    // Đánh giá của matbao.ws (API quét của công cụ "Gói web phù hợp"): có thì dùng sản phẩm, bài viết, dung lượng, bố cục S
+    // (và mức M bên dưới) để báo giá khớp với matbao.ws; số công cụ tự đo vẫn ghi trong dẫn chứng để đối chiếu.
+    const mb = res.ok ? res.mbws || null : null;
+    const own = { products: prodCount || 0, posts: postCount || 0, gb: storage?.gb ?? null, pages: quantities.PAGES ?? null };
+    const n0 = (n) => Number(n || 0).toLocaleString('vi-VN');
+    const fromMbws = async (feature, qty, kind, detail) => {
+      const code = await addEv({ url: res.input, kind, feature, detail, verification: 'inferred' });
+      const prev = featureEv[feature];
+      featureEv[feature] = { codes: [code, ...(prev?.codes || [])].slice(0, 8), best: prev?.best === 'observed' ? 'observed' : 'inferred', details: [] };
+      quantities[feature] = qty;
+    };
+    if (mb?.products > 0) await fromMbws('DATA_PRODUCTS', mb.products, 'volume', `~${n0(mb.products)} sản phẩm theo matbao.ws (công cụ tự đếm ~${n0(own.products)})`);
+    if (mb?.posts > 0) await fromMbws('DATA_POSTS', mb.posts, 'volume', `~${n0(mb.posts)} bài viết theo matbao.ws (công cụ tự đếm ~${n0(own.posts)})`);
+    if (mb?.hosting_gb > 0) await fromMbws('HOSTING_STORAGE', mb.hosting_gb, 'storage', `~${n0(mb.hosting_gb)} GB dữ liệu theo matbao.ws${own.gb != null ? ` (công cụ dự đoán ~${n0(own.gb)} GB)` : ''}`);
+    // bố cục S quyết định gói qua sức chứa mẫu trang của cấp đó (giống ô "Bố cục (Sitemap)" trên matbao.ws)
+    const sCap = mb?.s ? catalog.sitemap_capacity?.[String(mb.s)] : null;
+    if (sCap) await fromMbws('PAGES', sCap, 'templates', `Bố cục ${mb.s_label || 'S' + mb.s} theo matbao.ws${mb.pages ? ` (~${n0(mb.pages)} trang)` : ''} → tính ${sCap} mẫu trang theo sức chứa cấp S${mb.s}${own.pages ? `; công cụ đếm ${own.pages} nhóm mẫu trang` : ''}`);
+    let volumes = {
+      urls: totalUrls, templates: quantities.PAGES ?? null,
+      products: mb?.products > 0 ? mb.products : prodCount || 0, posts: mb?.posts > 0 ? mb.posts : postCount || 0,
+      storage: mb?.hosting_gb > 0 ? { gb: mb.hosting_gb, how: `Theo đánh giá của matbao.ws${own.gb != null ? ` (công cụ dự đoán ~${own.gb} GB)` : ''}`, source: 'matbao.ws' } : storage,
+      ...(mb ? { source: 'matbao.ws', own } : {}),
+    };
     // đã "Đếm chính xác" web này → giữ số đếm thật, không thay bằng số ước lượng của lượt quét nhanh
     const exact = JSON.parse((await one('SELECT pricing_json FROM projects WHERE id=?', job.project_id))?.pricing_json || '{}').volumes_exact;
     if (exact && domainOf(exact.url) === domainOf(job.url)) {
@@ -353,6 +380,13 @@ export async function ingest(job, res) {
         detail: `Đo lường ${complexity.score}/${complexity.max} điểm → may đo M${complexity.level} ${complexity.name}${complexity.enterprise ? ' (vượt quy mô HERO 8 — Enterprise)' : ''}: ${complexity.rows.map((r) => `${r.title} ${r.value} → ${r.pts}đ`).join('; ')}` });
       featureEv.DESIGN_LEVEL = { codes: [code], best: 'inferred' };
       quantities.DESIGN_LEVEL = complexity.level;
+    }
+    // mức giao diện M của matbao.ws thay cho bảng đo của công cụ (bảng đo vẫn giữ để sale xem / chỉnh)
+    if (mb?.m) {
+      const code = await addEv({ url: res.input, kind: 'complexity', feature: 'DESIGN_LEVEL', verification: 'inferred',
+        detail: `Giao diện ${mb.m_label || 'M' + mb.m} theo matbao.ws${complexity ? ` (bảng đo của công cụ: M${complexity.level})` : ''}` });
+      featureEv.DESIGN_LEVEL = { codes: [code, ...(featureEv.DESIGN_LEVEL?.codes || [])], best: 'inferred' };
+      quantities.DESIGN_LEVEL = mb.m;
     }
 
     // Yêu cầu: cập nhật dẫn chứng nếu đã có, tạo mới (thấy rõ → tick sẵn; suy luận → chờ quyết định)
@@ -394,6 +428,7 @@ export async function ingest(job, res) {
       const pricing = JSON.parse(row?.pricing_json || '{}');
       if (complexity) pricing.complexity = { ...complexity, url: job.url, at: new Date().toISOString() };
       if (res.ok) pricing.volumes = { ...volumes, url: job.url };
+      if (res.ok) { if (mb) pricing.mbws = { ...mb, url: job.url, at: new Date().toISOString() }; else delete pricing.mbws; } // không còn số cũ khi API lỗi
       await run('UPDATE projects SET pricing_json=? WHERE id=?', JSON.stringify(pricing), job.project_id);
     }
     if (res.ok) {

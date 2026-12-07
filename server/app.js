@@ -866,7 +866,7 @@ app.get('/api/projects/:id/quick', h(async (req, res) => {
   const vatPct = Number(b.input.policy?.vat_pct ?? 10);
   const budgetPlan = b.p.budget && officialNow * (1 + vatPct / 100) > Number(b.p.budget) ? await planForBudget(pid, b, current, Math.floor(Number(b.p.budget) / (1 + vatPct / 100))) : null;
   res.json({
-    options, volumes: b.pricing.volumes || null, budget: b.p.budget ?? null, package_choice: packageChoice, budget_plan: budgetPlan,
+    options, volumes: b.pricing.volumes || null, mbws: b.pricing.mbws || null, budget: b.p.budget ?? null, package_choice: packageChoice, budget_plan: budgetPlan,
     baseline: baseline ? { ...baseline, price: base.price, package: base.package, package_name: base.package_name, count: Object.keys(baseline.features || {}).filter((f) => !QTY_FEATURES.has(f)).length } : null,
     complexity: refreshAssessment(b.pricing.complexity),
     design_level: Number(b.reqs.find((r) => r.feature === 'DESIGN_LEVEL' && r.decision === 'include')?.quantity || 0) || null,

@@ -23,6 +23,7 @@ Biến môi trường:
 | `PORT`, `HOST` | Cổng/địa chỉ (mặc định 3100, 127.0.0.1) |
 | `DATA_DIR` | Thư mục CSDL & ảnh khảo sát (mặc định `./storage`) |
 | `CRAWLER_BUDGET_MS` | Ngân sách thời gian mỗi lần khảo sát (mặc định 240000) |
+| `MBWS_SCAN_API` | API quét của matbao.ws dùng để lấy mức giao diện M, bố cục S, số sản phẩm, bài viết, dung lượng giống công cụ "Gói web phù hợp" (mặc định `https://www.matbao.ws/api/ext/mbwsscan`). `off` = tắt, chỉ dùng số công cụ tự đo. API lỗi thì tự quay về số tự đo |
 | `CRAWLER_TRUST_FAKE_IP=1` | **Chỉ** bật trên máy chạy sau proxy/VPN chế độ fake-IP (Clash, sing-box…) — mọi tên miền phân giải về 198.18.x.x và sẽ bị chặn SSRF nếu không bật |
 | `ANTHROPIC_API_KEY` | Tùy chọn. Có thì "Phân tích brief" dùng Claude (`claude-opus-5-5`, bật fallback khi bị từ chối); không có thì dùng luật từ khóa tiếng Việt |
 | `CLAUDE_MODEL` | Ghi đè model cho bước phân tích brief |
