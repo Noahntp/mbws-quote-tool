@@ -56,6 +56,7 @@ test('thẻ gói giá cố định, gia hạn theo năm', () => {
   assert.equal(p.renewal_per_year, 1200000);
   assert.deepEqual(p.renewal, { amount: 1200000, period: 'year', from: false });
   assert.equal(p.hosting, '1.2 GB');
+  assert.equal(p.hosting_gb, 1.2);
   assert.equal(p.products, '30 SP/DV');
   assert.equal(p.posts, '100 bài viết');
   assert.equal(p.news_units, '130 đơn vị tin');
@@ -69,6 +70,7 @@ test('thẻ gói có khoảng giá, "Gia hạn từ" theo tháng → quy ra năm
   assert.deepEqual(p.renewal, { amount: 1750000, period: 'month', from: true });
   assert.equal(p.renewal_per_year, 21000000);
   assert.equal(p.hosting, 'Theo dự án');
+  assert.equal(p.hosting_gb, 10); // mốc "Theo dự án" của matbao.ws cho HERO 6
   assert.equal(p.news_units, '4.500 đơn vị tin');
 });
 
@@ -78,6 +80,12 @@ test('thẻ gói bố cục cũ ("GIÁ ĐẦU TƯ BAN ĐẦU") vẫn đọc đư
   assert.deepEqual(p.price, { min: 2000000, max: 2000000 });
   assert.equal(p.news_units, null);
   assert.equal(parseHeroCard('Lọc\nTìm nhanh').price, null);
+});
+
+test('thẻ gói bố cục 07/12/2026 ("GIÁ TRỊ - ZERO 1", "+ Xem thêm (4)") vẫn tách đúng nhu cầu và giá trị', () => {
+  const p = parseHeroCard(ZERO1.replace('GIÁ TRỊ\n', 'GIÁ TRỊ - ZERO 1\n').replace('+ (4)\n⚡ Đăng ký', '+ Xem thêm (4)\n⚡ Đăng ký gói ZERO 1 →'));
+  assert.equal(p.need, 'Web giới thiệu, doanh nghiệp mới, bán hàng quy mô nhỏ');
+  assert.deepEqual(p.highlights, ['Tặng tên miền miễn phí biz.vn hoặc id.vn', 'Đã bao gồm hosting 1.2 GB không giới hạn băng thông']);
 });
 
 test('parseRenewal', () => {

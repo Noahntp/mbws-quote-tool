@@ -31,6 +31,11 @@ export function parseRenewal(text, label = '') {
   return { amount: v.min, period, from: /(?:^|\s)từ(?=[\s:]|$)/i.test(`${label} ${text}`), per_year: period === 'month' ? v.min * 12 : v.min };
 }
 
+// Hosting "Theo dự án" (HERO 6–8) không ghi số GB trên thẻ gói; công cụ "Gói web phù hợp" của matbao.ws
+// dùng các mốc này (HOSTING_PRESET_MILESTONES) → dùng cùng mốc để báo giá khớp với matbao.ws.
+export const PROJECT_HOSTING_GB = { 'HERO 6': 10, 'HERO 7': 15, 'HERO 8': 20 };
+const gbOfText = (v) => { const m = String(v || '').match(/(\d+(?:[.,]\d+)?)\s*GB/i); return m ? Number(m[1].replace(',', '.')) : null; };
+
 // Thẻ gói (HERO / ZERO): code, tên, giá, gia hạn, hosting, SP, bài viết, đơn vị tin, nhu cầu, giá trị
 export function parseHeroCard(text) {
   const L = lines(text);
@@ -49,18 +54,20 @@ export function parseHeroCard(text) {
   // hạn mức chung SP + bài viết (vd ZERO 1: 30 + 100 = "130 đơn vị tin")
   const newsUnits = L.find((s) => /đơn vị tin$/.test(s)) || null;
   const iNeed = L.findIndex((s) => s === 'NHU CẦU' || s === 'ĐỐI TƯỢNG');
-  const iVal = L.indexOf('GIÁ TRỊ');
-  const need = L.slice(iNeed + 1, iVal).join(' ');
+  // "GIÁ TRỊ" hoặc "GIÁ TRỊ - ZERO 1" (từ 07/12/2026); cuối danh sách "+ (4)" hoặc "+ Xem thêm (4)"
+  const iVal = L.findIndex((s) => /^GIÁ TRỊ(\s*[-–].*)?$/.test(s));
+  const need = L.slice(iNeed + 1, iVal < 0 ? undefined : iVal).join(' ');
   const values = [];
-  for (let i = iVal + 1; i < L.length; i++) {
+  for (let i = iVal + 1; iVal >= 0 && i < L.length; i++) {
     if (/^\d+$/.test(L[i]) && L[i + 1]) { values.push(L[i + 1]); i++; }
-    else if (L[i].startsWith('⚡') || L[i].startsWith('+ (')) break;
+    else if (L[i].startsWith('⚡') || /^\+ (\(|Xem thêm)/.test(L[i])) break;
   }
   return {
     code, name, tagline, price,
     renewal_per_year: renewal?.per_year ?? null,
     renewal: renewal && { amount: renewal.amount, period: renewal.period, from: renewal.from },
-    hosting, products, posts, news_units: newsUnits, need, highlights: values,
+    hosting, hosting_gb: gbOfText(hosting) ?? PROJECT_HOSTING_GB[code] ?? null,
+    products, posts, news_units: newsUnits, need, highlights: values,
   };
 }
 

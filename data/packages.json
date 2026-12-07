@@ -1,6 +1,6 @@
 {
   "source": "https://www.matbao.ws",
-  "captured_at": "2026-12-03T13:13:10.831Z",
+  "captured_at": "2026-12-07T12:21:54.702Z",
   "note": "Giá niêm yết công khai trên matbao.ws tại thời điểm đồng bộ, chưa gồm VAT. Đây là bảng giá bán (đã gồm lợi nhuận), dùng cho chế độ tính giá theo bảng giá bán.",
   "addons": [
     {
@@ -122,6 +122,7 @@
             "from": false
           },
           "hosting": "1.2 GB",
+          "hosting_gb": 1.2,
           "products": "30 SP/DV",
           "posts": "100 bài viết",
           "news_units": "130 đơn vị tin",
@@ -223,6 +224,7 @@
             "from": false
           },
           "hosting": "1.4 GB",
+          "hosting_gb": 1.4,
           "products": "60 SP/DV",
           "posts": "150 bài viết",
           "news_units": "210 đơn vị tin",
@@ -324,6 +326,7 @@
             "from": false
           },
           "hosting": "1.6 GB",
+          "hosting_gb": 1.6,
           "products": "90 SP/DV",
           "posts": "200 bài viết",
           "news_units": "290 đơn vị tin",
@@ -425,6 +428,7 @@
             "from": false
           },
           "hosting": "1.8 GB",
+          "hosting_gb": 1.8,
           "products": "120 SP/DV",
           "posts": "250 bài viết",
           "news_units": "370 đơn vị tin",
@@ -526,6 +530,7 @@
             "from": false
           },
           "hosting": "2.0 GB",
+          "hosting_gb": 2,
           "products": "150 SP/DV",
           "posts": "300 bài viết",
           "news_units": "450 đơn vị tin",
@@ -627,6 +632,7 @@
             "from": false
           },
           "hosting": "2.5 GB",
+          "hosting_gb": 2.5,
           "products": "180 SP/DV",
           "posts": "400 bài viết",
           "news_units": "580 đơn vị tin",
@@ -728,6 +734,7 @@
             "from": false
           },
           "hosting": "3.0 GB",
+          "hosting_gb": 3,
           "products": "210 SP/DV",
           "posts": "500 bài viết",
           "news_units": "710 đơn vị tin",
@@ -829,6 +836,7 @@
             "from": false
           },
           "hosting": "3.5 GB",
+          "hosting_gb": 3.5,
           "products": "240 SP/DV",
           "posts": "600 bài viết",
           "news_units": "840 đơn vị tin",
@@ -1366,6 +1374,7 @@
             "from": false
           },
           "hosting": "4.0 GB",
+          "hosting_gb": 4,
           "products": "300 SP/DV",
           "posts": "800 bài viết",
           "news_units": "1.100 đơn vị tin",
@@ -1470,6 +1479,7 @@
             "from": false
           },
           "hosting": "5.0 GB",
+          "hosting_gb": 5,
           "products": "400 SP/DV",
           "posts": "1.000 bài viết",
           "news_units": "1.400 đơn vị tin",
@@ -1574,6 +1584,7 @@
             "from": false
           },
           "hosting": "6.0 GB",
+          "hosting_gb": 6,
           "products": "500 SP/DV",
           "posts": "1.200 bài viết",
           "news_units": "1.700 đơn vị tin",
@@ -1678,6 +1689,7 @@
             "from": false
           },
           "hosting": "7.0 GB",
+          "hosting_gb": 7,
           "products": "600 SP/DV",
           "posts": "1.400 bài viết",
           "news_units": "2.000 đơn vị tin",
@@ -1782,6 +1794,7 @@
             "from": false
           },
           "hosting": "8.0 GB",
+          "hosting_gb": 8,
           "products": "700 SP/DV",
           "posts": "1.600 bài viết",
           "news_units": "2.300 đơn vị tin",
@@ -1886,6 +1899,7 @@
             "from": true
           },
           "hosting": "Theo dự án",
+          "hosting_gb": 10,
           "products": "700 – 1.500 SP",
           "posts": "1.600 – 3.000 bài",
           "news_units": "4.500 đơn vị tin",
@@ -1990,6 +2004,7 @@
             "from": true
           },
           "hosting": "Theo dự án",
+          "hosting_gb": 15,
           "products": "1.500 – 3.000 SP",
           "posts": "3.000 – 4.500 bài",
           "news_units": "7.500 đơn vị tin",
@@ -2094,6 +2109,7 @@
             "from": true
           },
           "hosting": "Theo dự án",
+          "hosting_gb": 20,
           "products": "3.000+ SP",
           "posts": "4.500+ bài",
           "news_units": "7.500+ đơn vị tin",
