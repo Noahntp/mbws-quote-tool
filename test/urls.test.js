@@ -29,6 +29,10 @@ test('phân loại mẫu trang', () => {
   assert.equal(classify('https://shop.vn/').template, 'home');
   assert.equal(classify('https://shop.vn/san-pham').template, 'product:list');
   assert.equal(classify('https://shop.vn/san-pham/gao-st25').template, 'product:detail');
+  assert.equal(classify('https://shop.vn/danh-muc-san-pham/phu-tung-toyota').template, 'product:list');
+  assert.equal(classify('https://shop.vn/danh-muc-san-pham/toyota/vios').template, 'product:list');
+  assert.equal(classify('https://shop.vn/collections/all/products/ao-thun').template, 'product:detail');
+  assert.equal(classify('https://shop.vn/chuyen-muc/tin-tuc').template, 'blog:list');
   assert.equal(classify('https://shop.vn/tin-tuc/bai-1').template, 'blog:detail');
   assert.equal(classify('https://shop.vn/lien-he').template, 'contact');
 });

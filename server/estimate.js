@@ -132,6 +132,86 @@ export function coverage(catalog, packagesData, ctx, feature, qty) {
     const n = Math.ceil((qty - cap) / per);
     return { status: 'paid_addon', capacity: cap, addons: [{ code: ad.code, name: ad.name, qty: n, unit_price: ad.price, recurring: ad.recurring }], note: `Vượt ${qty - cap}, mua thêm ${n} × ${ad.unit}` };
   }
+  if (feature.capacity === 'banners' || feature.capacity === 'logos') {
+    const isBanner = feature.capacity === 'banners';
+    const cap = maxNumber(criterionValue(ctx, isBanner ? 'Sáng tạo banner' : 'Sáng tạo logo')) ?? 0;
+    const label = isBanner ? 'banner' : 'mẫu logo';
+    if (qty <= cap) return { status: 'included', capacity: cap, note: `Gói gồm sáng tạo ${cap} ${label}` };
+    const over = Math.ceil(qty - cap);
+    const unit = isBanner ? 300000 : 500000;
+    return {
+      status: 'capacity', capacity: cap, over,
+      addons: [{ code: isBanner ? 'ADD_BANNER' : 'ADD_LOGO', name: `Thiết kế thêm ${label} ngoài định mức gói ${ctx.pkg.code}`, qty: over, unit_price: unit, recurring: null }],
+      note: `Gói gồm ${cap} ${label}, vượt ${over} → ${over} × ${unit.toLocaleString('vi-VN')} ₫`,
+    };
+  }
+  if (feature.capacity === 'dxl') {
+    const cap = maxNumber(criterionValue(ctx, 'Mắt Bão WS hỗ trợ chỉnh sửa giao diện')) ?? 0;
+    if (cap <= 0) return { status: 'not_included', capacity: 0, note: 'Gói chỉ gồm Video hướng dẫn (Đơn xử lý ĐXL có từ ZERO 4)' };
+    if (qty <= cap) return { status: 'included', capacity: cap, note: `Gói tặng sẵn ${cap} Đơn xử lý (ĐXL)` };
+    const over = Math.ceil(qty - cap);
+    const unit = 250000;
+    return {
+      status: 'capacity', capacity: cap, over,
+      addons: [{ code: 'ADD_DXL', name: `Mua thêm Đơn xử lý (ĐXL) ngoài gói ${ctx.pkg.code}`, qty: over, unit_price: unit, recurring: null }],
+      note: `Gói gồm ${cap} ĐXL, vượt ${over} ĐXL`,
+    };
+  }
+  if (feature.capacity === 'section_factory') {
+    if (ctx.line.id === 'WEB_HERO') return { status: 'included', note: 'Gói HERO gồm tùy biến Layout & thiết kế Section riêng' };
+    const secVar = criterionValue(ctx, 'Đổi biến thể Section');
+    if (!secVar || secVar.startsWith('✕')) return { status: 'not_included', note: 'ZERO 1–4 giữ nguyên mẫu gốc; lắp ghép Section thư viện có từ ZERO 5' };
+    const cap = maxNumber(criterionValue(ctx, 'Thêm / bớt Section')) ?? 2;
+    if (qty <= cap) return { status: 'included', capacity: cap, note: `Website Factory: lắp ghép tối đa ${cap} Section thư viện` };
+    return { status: 'not_included', capacity: cap, note: `Gói cho thêm/bớt ${cap} Section thư viện, cần ${qty} — chọn gói cao hơn` };
+  }
+  if (feature.capacity === 'email_monthly') {
+    const cap = maxNumber(criterionValue(ctx, 'Email thông báo đơn hàng')) ?? 0;
+    if (qty <= cap) return { status: 'included', capacity: cap, note: `Gói gồm ${cap.toLocaleString('vi-VN')} email tự động/tháng` };
+    const need = qty - cap;
+    const mailTiers = addons
+      .filter((a) => /^ADD_EMAIL_\d+$/.test(a.code))
+      .map((a) => ({ ...a, month: Number((a.name.match(/([\d.]+)\s*email\/tháng/i) || [])[1]?.replace(/\./g, '')) || 0 }))
+      .filter((a) => a.month > 0)
+      .sort((a, b) => a.month - b.month);
+    const tiers = mailTiers.length ? mailTiers : [{ code: 'ADD_EMAIL_1', name: 'Mua thêm email tự động – Mail 1: 1.000 email/tháng (12.000/năm)', price: 2000000, month: 1000, recurring: 'yearly' }];
+    const fit = tiers.find((t) => t.month >= need);
+    const chosen = fit
+      ? [{ code: fit.code, name: fit.name, qty: 1, unit_price: fit.price, recurring: fit.recurring || 'yearly' }]
+      : [{ code: tiers[tiers.length - 1].code, name: tiers[tiers.length - 1].name, qty: Math.ceil(need / tiers[tiers.length - 1].month), unit_price: tiers[tiers.length - 1].price, recurring: tiers[tiers.length - 1].recurring || 'yearly' }];
+    return { status: 'paid_addon', capacity: cap, addons: chosen, note: `Gói gồm ${cap.toLocaleString('vi-VN')} email/tháng, cần ${qty.toLocaleString('vi-VN')} → ${chosen[0].name}` };
+  }
+  if (feature.capacity === 'bct_notify') {
+    if (ctx.pkg.price.min >= 30000000) return { status: 'included', note: 'Miễn phí thông báo Bộ Công Thương (tặng kèm gói từ 30 triệu)' };
+    const ad = addons.find((a) => a.code === 'ADD_BCT');
+    const price = ad ? ad.price : 1000000;
+    const n = Math.max(1, Math.round(qty || 1));
+    return {
+      status: 'paid_addon',
+      addons: [{ code: 'ADD_BCT', name: ad?.name || 'Dịch vụ Thông báo website với Bộ Công Thương (ưu đãi khách MBWS)', qty: n, unit_price: price, recurring: null }],
+      note: `Ưu đãi khách MBWS: ${price.toLocaleString('vi-VN')} ₫/website (miễn phí từ gói 30 triệu)`,
+    };
+  }
+  if (feature.capacity === 'source_handover') {
+    const raw = criterionValue(ctx, 'Bàn giao mã nguồn');
+    const mult = Number((String(raw || '').match(/x\s*([\d.,]+)/i) || [])[1]?.replace(',', '.')) || 4.5;
+    const renew = Number(ctx.pkg.renewal_per_year || 0);
+    const fee = Math.max(1000000, Math.round((renew * mult) / 100000) * 100000);
+    return {
+      status: 'paid_addon',
+      addons: [{ code: 'ADD_SOURCE_CODE', name: `Bàn giao mã nguồn gói ${ctx.pkg.code} (phí gia hạn × ${mult})`, qty: 1, unit_price: fee, recurring: null }],
+      note: `Phí bàn giao mã nguồn = phí gia hạn/năm × ${mult} (${fee.toLocaleString('vi-VN')} ₫, mục #48 matbao.ws; miễn phí 1 lần cài lên hosting khác)`,
+    };
+  }
+  if (feature.min_package) {
+    const order = packageList(packagesData).map((x) => x.pkg.code);
+    const curIdx = order.indexOf(ctx.pkg.code);
+    const minIdx = order.indexOf(feature.min_package);
+    if (minIdx >= 0 && curIdx >= 0 && curIdx < minIdx) {
+      return { status: 'not_included', note: `Có sẵn từ gói ${feature.min_package} — ở gói ${ctx.pkg.code} tính thêm ngoài gói` };
+    }
+    if (!feature.criteria) return { status: 'included', note: feature.covered_note || `Có sẵn từ gói ${feature.min_package}` };
+  }
   if (!feature.criteria) return { status: 'not_included', note: 'Không có trong bảng tiêu chí gói — tính ngoài gói' };
   for (const spec of feature.criteria) {
     const [title, mustContain] = spec.split('=');
@@ -150,8 +230,10 @@ export function coverage(catalog, packagesData, ctx, feature, qty) {
     if (ad && qty > 0) {
       const n = Math.min(Math.round(qty), 5); // ngôn ngữ thứ 2: pct; mỗi ngôn ngữ sau: pct/2; tính tối đa 5
       const pct = ad.pct * (1 + (n - 1) / 2);
-      const unit = Math.round((ctx.pkg.price.min * pct) / 100 / 100000) * 100000;
-      return { status: 'paid_addon', addons: [{ code: ad.code, name: `${ad.name} (${n} ngôn ngữ bổ sung)`, qty: 1, unit_price: unit, recurring: null }], note: `Gói có đa ngôn ngữ; dựng nội dung ${n} ngôn ngữ bổ sung = ${pct}% giá gói (${ad.pct}% ngôn ngữ đầu, ${ad.pct / 2}% mỗi ngôn ngữ sau)` };
+      // Trần cơ sở tính % dựng ngôn ngữ ở mức gói tiêu chuẩn (21 triệu - HERO 5) để các gói dung lượng lớn HERO 6–8 không bị đội phí ngôn ngữ bất hợp lý
+      const basePrice = Math.min(ctx.pkg.price.min, 21000000);
+      const unit = Math.round((basePrice * pct) / 100 / 100000) * 100000;
+      return { status: 'paid_addon', addons: [{ code: ad.code, name: `${ad.name} (${n} ngôn ngữ bổ sung)`, qty: 1, unit_price: unit, recurring: null }], note: `Gói có đa ngôn ngữ; dựng nội dung ${n} ngôn ngữ bổ sung = ${pct}% giá gói cơ sở (${ad.pct}% ngôn ngữ đầu, ${ad.pct / 2}% mỗi ngôn ngữ sau)` };
     }
   }
   return { status: 'included', note: feature.covered_note || 'Có trong gói' };
@@ -176,17 +258,17 @@ export function applyPackage(catalog, packagesData, ctx, lines, requirements) {
       for (const a of cov[l.feature + ':' + l.requirement_id].addons || []) addons.push({ ...a, reason: `${r?.code || ''} ${f.title}` });
     }
     const c = cov[l.feature + ':' + l.requirement_id];
-    if (c.status === 'capacity' && f.capacity === 'sitemap') { // phần vượt đã tính bằng add-on theo đơn giá mẫu trang của gói
-      out.push({ ...l, billing: 'package', coverage_note: `Vượt sức chứa gói: ${c.note}` });
+    if (c.status === 'capacity') { // phần vượt sức chứa (sitemap, banner, logo, ĐXL...) đã cộng bằng add-on riêng, không tính trùng giờ công
+      out.push({ ...l, billing: 'package', coverage_note: `Vượt định mức gói: ${c.note}` });
       continue;
     }
     out.push({ ...l, billing: c.status === 'not_included' ? 'extra' : 'package', coverage_note: c.note });
   }
-  // Tính năng không có đầu việc (dung lượng hosting): không sinh dòng giờ công, chỉ cộng add-on khi vượt sức chứa gói
+  // Tính năng không sinh dòng giờ công (dung lượng hosting, hạn mức email tự động...): vẫn đối chiếu gói để cộng add-on nếu vượt
   for (const r of requirements) {
     if (r.decision !== 'include' || !r.feature || cov[r.feature + ':' + r.id]) continue;
     const f = featureByCode(catalog, r.feature);
-    if (f?.capacity !== 'hosting') continue;
+    if (!f) continue;
     const c = coverage(catalog, packagesData, ctx, f, Number(r.quantity ?? f.default_qty ?? 1));
     cov[r.feature + ':' + r.id] = c;
     for (const a of c.addons || []) addons.push({ ...a, reason: `${r.code || ''} ${f.title}` });
@@ -244,7 +326,7 @@ export function featureTiers(catalog, packagesData) {
   for (const f of catalog.features) {
     const q = f.default_qty ?? 1;
     const st = list.map((c) => ({ c, cov: coverage(catalog, packagesData, c, f, q) }));
-    const first = st.find((x) => x.cov.status === 'included' || (x.cov.status === 'paid_addon' && !f.capacity));
+    const first = st.find((x) => x.cov.status === 'included' || (x.cov.status === 'paid_addon' && !['products', 'posts', 'hosting', 'email_monthly'].includes(f.capacity)));
     const free = st.find((x) => x.cov.status === 'included');
     out[f.code] = first ? {
       code: first.c.pkg.code, name: first.c.pkg.name, price: first.c.pkg.price.min, line: first.c.line.id,

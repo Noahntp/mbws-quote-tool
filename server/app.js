@@ -7,15 +7,21 @@ import { computeQuote, toJSONSafe } from './pricing.js';
 import { buildAutoLines, applyPackage, findPackage, recommendPackages, featureByCode, featureTiers, packagePrice, coverage, packageList } from './estimate.js';
 import { normalizeDomain, domainOf } from './crawler/urls.js';
 import { renderCustomerQuote } from './quote-html.js';
-import { suggestFromBrief } from './brief.js';
-import { refreshAssessment, assessComplexity, RUBRIC } from './complexity.js';
+import { suggestFromBrief, suggestFromDocument } from './brief.js';
+import { extractRequirementFile, MAX_FILE_BYTES } from './file-reader.js';
+import { refreshAssessment, assessComplexity, RUBRIC, assessFileComplexity, FILE_RUBRIC } from './complexity.js';
+import { deepScanAndAnalyzeFile } from './file-complexity.js';
 import { mountAuth } from './auth.js';
 import { captureBaseline, enqueueRun, kickQueue, scanWorkerStatus, assetStats, staleRunIds, pruneRunAssets } from './jobs.js';
 import { queueDeepScan, kickDeep, latestDeep, applyDeepResult, stopDeep } from './deep-jobs.js';
 
 export const app = express();
-app.use(express.json({ limit: '1mb' }));
-app.use(express.static(path.join(ROOT, 'public')));
+app.use(express.json({ limit: '5mb' }));
+app.use(express.static(path.join(ROOT, 'public'), {
+  setHeaders(res, filePath) {
+    if (/\.(?:html|js|css)$/i.test(filePath)) res.setHeader('Cache-Control', 'no-cache');
+  },
+}));
 app.set('trust proxy', true);
 mountAuth(app); // APP_PASSWORD → mọi API / báo giá / ảnh cần đăng nhập
 const h0 = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -27,13 +33,27 @@ app.get('/storage/runs/:run/:file', h0(async (req, res) => {
   if (fs.existsSync(file)) return res.sendFile(file);
   res.status(404).end();
 }));
+app.get('/storage/files/:pid/:fid', h0(async (req, res) => {
+  const f = await one('SELECT * FROM project_files WHERE id=? AND project_id=?', Number(req.params.fid), Number(req.params.pid));
+  if (!f) return res.status(404).end();
+  const ascii = f.filename.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').replace(/[^a-zA-Z0-9._-]+/g, '-');
+  const disp = `attachment; filename="${ascii || 'file'}"; filename*=UTF-8''${encodeURIComponent(f.filename)}`;
+  if (f.asset_path) {
+    const a = await one('SELECT content_type, data FROM assets WHERE path=?', f.asset_path);
+    if (a) return res.type(a.content_type || f.content_type).set('Content-Disposition', disp).send(Buffer.from(a.data));
+  }
+  res.type('text/plain; charset=utf-8').set('Content-Disposition', `attachment; filename="${ascii || 'file'}.txt"`).send(f.extracted_text || '');
+}));
 
 const catalog = () => loadJson('data/catalog.json');
 let PKG = { data: null, at: 0 };
 async function refreshPackages(force = false) {
   if (!force && PKG.data && Date.now() - PKG.at < 60000) return;
+  const bundled = loadJson('data/packages.json');
   const row = await one("SELECT value FROM app_kv WHERE key='packages'");
-  PKG = { data: row ? JSON.parse(row.value) : loadJson('data/packages.json'), at: Date.now() };
+  const dbPkg = row ? JSON.parse(row.value) : null;
+  const useDb = dbPkg && (!bundled.captured_at || String(dbPkg.captured_at || '') >= String(bundled.captured_at));
+  PKG = { data: useDb ? dbPkg : bundled, at: Date.now() };
 }
 const packagesData = () => PKG.data || loadJson('data/packages.json');
 app.use((req, res, next) => (/^\/(api|quote)\//.test(req.path) ? refreshPackages().then(() => next(), next) : next()));
@@ -76,17 +96,21 @@ app.get('/api/meta', h(async (req, res) => {
     storage: { persistent: PERSISTENT, driver: DRIVER },
     scanner: IS_SERVERLESS ? { worker: await scanWorkerStatus().catch(() => null), cloud: 'Vercel (Mỹ)' } : { local: true },
     measure_rubric: RUBRIC.map((r) => ({ key: r.key, title: r.title, how: r.how, bands: r.bands.map((b) => ({ label: b.label, pts: b.pts })) })),
+    file_measure_rubric: FILE_RUBRIC.map((r) => ({ key: r.key, title: r.title, how: r.how, bands: r.bands.map((b) => ({ label: b.label, pts: b.pts })) })),
   });
 }));
 const parseSetting = (s) => (s ? { ...s, data: JSON.parse(s.data_json), data_json: undefined } : null);
 // Giá thêm 1 GB hosting/năm: matbao.ws chưa niêm yết → lấy từ chính sách giá (giả định, quản lý giá sửa được).
 const HOSTING_GB_PRICE_DEFAULT = 500000;
+const BCT_PRICE_DEFAULT = 1000000;
 function pkgDataWith(policy) {
   const d = packagesData();
   const price = Number(policy?.hosting_gb_price_year ?? HOSTING_GB_PRICE_DEFAULT);
+  const bctPrice = Number(policy?.bct_notify_price ?? BCT_PRICE_DEFAULT);
   const ad = { code: 'ADD_HOSTING_1GB', name: 'Thêm 1 GB dung lượng hosting (gia hạn hằng năm)', price, unit: '1 GB', recurring: 'yearly', source: 'Giả định nội bộ (matbao.ws chưa niêm yết) — sửa ở Đơn giá & chính sách' };
   const lang = { code: 'ADD_LANGUAGE', name: 'Dựng nội dung ngôn ngữ bổ sung (dịch, dàn trang, nhập liệu)', pct: Number(policy?.extra_language_pct ?? 30), price: 0, unit: '% giá gói', recurring: null, source: 'Giả định nội bộ — sửa ở Đơn giá & chính sách; bỏ nếu khách tự cung cấp bản dịch' };
-  return { ...d, addons: [...(d.addons || []).filter((a) => a.code !== ad.code && a.code !== lang.code), ad, lang] };
+  const bct = { code: 'ADD_BCT', name: 'Dịch vụ Thông báo website với Bộ Công Thương (ưu đãi khách MBWS; miễn phí cho gói từ 30 triệu)', price: bctPrice, unit: 'website', recurring: null, source: 'Niêm yết tại matbao.ws/gia-website/khai-bao-bct' };
+  return { ...d, addons: [...(d.addons || []).filter((a) => ![ad.code, lang.code, bct.code].includes(a.code)), ad, lang, bct] };
 }
 
 // Dung lượng ảnh chụp của các lượt quét (lưu trong CSDL) và dọn ảnh lượt quét cũ
@@ -183,6 +207,655 @@ app.post('/api/projects', h(async (req, res) => {
   res.json({ id });
 }));
 
+// ---------- Upload file tính năng của khách → đọc & đưa ra giá ----------
+function readRawStream(req, limitBytes) {
+  if (Buffer.isBuffer(req.body)) {
+    if (req.body.length > limitBytes) throw new HttpError(413, `File tải lên vượt quá ${(limitBytes / 1048576).toFixed(0)} MB.`);
+    return Promise.resolve(req.body);
+  }
+  if (req.rawBody && Buffer.isBuffer(req.rawBody)) {
+    if (req.rawBody.length > limitBytes) throw new HttpError(413, `File tải lên vượt quá ${(limitBytes / 1048576).toFixed(0)} MB.`);
+    return Promise.resolve(req.rawBody);
+  }
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > limitBytes) {
+        reject(new HttpError(413, `File tải lên vượt quá ${Math.floor(MAX_FILE_BYTES / 1048576)} MB.`));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+// Fallback bóc tách multipart/form-data trực tiếp trên Buffer khi header Content-Disposition có ký tự tiếng Việt / đặc biệt khiến Fetch Response.formData() từ chối
+function parseMultipartBufferFallback(raw, contentType) {
+  const bMatch = String(contentType || '').match(/boundary=(?:"([^"]+)"|([^;\s]+))/i);
+  if (!bMatch) return null;
+  const boundary = Buffer.from(`--${bMatch[1] || bMatch[2]}`, 'utf8');
+  const headerSep = Buffer.from('\r\n\r\n', 'utf8');
+  const fields = {};
+  let file = null;
+
+  let pos = raw.indexOf(boundary);
+  while (pos >= 0) {
+    const start = pos + boundary.length;
+    if (raw[start] === 0x2d && raw[start + 1] === 0x2d) break; // -- kết thúc
+    const partStart = (raw[start] === 0x0d && raw[start + 1] === 0x0a) ? start + 2 : (raw[start] === 0x0a ? start + 1 : start);
+    const nextPos = raw.indexOf(boundary, partStart);
+    if (nextPos < 0) break;
+    const hEnd = raw.indexOf(headerSep, partStart);
+    if (hEnd >= 0 && hEnd < nextPos) {
+      const headStr = raw.subarray(partStart, hEnd).toString('utf8');
+      let bodyEnd = nextPos;
+      if (raw[bodyEnd - 2] === 0x0d && raw[bodyEnd - 1] === 0x0a) bodyEnd -= 2;
+      else if (raw[bodyEnd - 1] === 0x0a) bodyEnd -= 1;
+      const bodyBuf = raw.subarray(hEnd + 4, bodyEnd);
+      const nameM = headStr.match(/\bname="([^"]+)"/i);
+      const fileStarM = headStr.match(/\bfilename\*=UTF-8''([^\r\n;]+)/i);
+      const fileM = headStr.match(/\bfilename="([^"]*)"/i);
+      const ctM = headStr.match(/Content-Type:\s*([^\r\n;]+)/i);
+      const fieldName = nameM ? nameM[1] : '';
+      if (fileStarM || fileM) {
+        let fname = 'yeu-cau.txt';
+        if (fileStarM) { try { fname = decodeURIComponent(fileStarM[1].trim()); } catch { fname = fileStarM[1].trim(); } }
+        else if (fileM && fileM[1]) fname = fileM[1];
+        file = { filename: fname, contentType: ctM ? ctM[1].trim() : '', buf: Buffer.from(bodyBuf) };
+      } else if (fieldName) {
+        fields[fieldName] = bodyBuf.toString('utf8');
+      }
+    }
+    pos = nextPos;
+  }
+  return { file, fields };
+}
+
+async function parseUploadedRequirement(req) {
+  const ct = String(req.headers['content-type'] || '');
+  let filename = '';
+  let contentType = '';
+  let fileBuf = null;
+  const fields = {};
+
+  if (/multipart\/form-data/i.test(ct)) {
+    const raw = await readRawStream(req, MAX_FILE_BYTES + 1024 * 1024);
+    let parsedOk = false;
+    try {
+      const fd = await new Response(raw, { headers: { 'content-type': ct } }).formData();
+      for (const [k, v] of fd.entries()) {
+        if (k === 'file' && v && typeof v === 'object' && typeof v.arrayBuffer === 'function') {
+          filename = v.name || 'yeu-cau.txt';
+          contentType = v.type || '';
+          fileBuf = Buffer.from(await v.arrayBuffer());
+        } else if (typeof v === 'string') {
+          fields[k] = v;
+        }
+      }
+      parsedOk = !!fileBuf;
+    } catch {
+      parsedOk = false;
+    }
+    if (!parsedOk) {
+      const fb = parseMultipartBufferFallback(raw, ct);
+      if (!fb?.file) throw new HttpError(400, 'Dữ liệu tải file lên không hợp lệ (multipart/form-data).');
+      filename = fb.file.filename;
+      contentType = fb.file.contentType;
+      fileBuf = fb.file.buf;
+      Object.assign(fields, fb.fields);
+    }
+  } else if (req.body && typeof req.body === 'object') {
+    for (const [k, v] of Object.entries(req.body)) {
+      if (!['content_base64', 'text'].includes(k)) fields[k] = v;
+    }
+    filename = String(req.body.filename || 'yeu-cau.txt');
+    contentType = String(req.body.content_type || '');
+    if (typeof req.body.content_base64 === 'string') fileBuf = Buffer.from(req.body.content_base64, 'base64');
+    else if (typeof req.body.text === 'string') fileBuf = Buffer.from(req.body.text, 'utf8');
+  }
+
+  if (!fileBuf || !fileBuf.length) throw new HttpError(400, 'Vui lòng chọn file tính năng của khách để tải lên.');
+  let doc;
+  try {
+    doc = await extractRequirementFile(filename, fileBuf, contentType);
+  } catch (e) {
+    throw new HttpError(400, e.message);
+  }
+  return { fileBuf, doc, fields };
+}
+
+const safeAssetName = (s) => String(s || 'file').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'file';
+
+function buildFileAnalysisPayload(doc, sug, scopeMode, overrides = {}) {
+  const { complexity, deep_scan: deepScan } = deepScanAndAnalyzeFile(catalog(), {
+    text: doc.text || '',
+    filename: doc.filename,
+    kind: doc.kind,
+    pages: doc.pages || null,
+    sug,
+    overrides,
+  });
+  const unmappedMap = new Map();
+  for (const c of deepScan.custom_items || []) {
+    unmappedMap.set(c.title.toLowerCase(), {
+      title: c.title,
+      evidence: c.evidence,
+      section: c.section,
+      kind: c.kind,
+      tier: c.tier,
+      tier_label: c.tier_label,
+      reason: c.reason,
+      wbs_hint: c.wbs_hint,
+    });
+  }
+  for (const u of sug.unmapped || []) {
+    const k = String(u.title || '').toLowerCase();
+    if (k && !unmappedMap.has(k)) unmappedMap.set(k, u);
+  }
+  return {
+    kind: doc.kind,
+    pages: doc.pages || null,
+    char_count: (doc.text || '').length,
+    scope_mode: scopeMode,
+    engine: sug.engine,
+    warning: sug.warning || null,
+    items: sug.items || [],
+    unmapped: [...unmappedMap.values()].slice(0, 25),
+    open_questions: sug.open_questions || [],
+    meta: sug.meta || null,
+    complexity,
+    deep_scan: deepScan,
+  };
+}
+
+async function applyFileAnalysisToProjectTx(pid, user, fid, doc, analysisPayload, scopeMode) {
+  const sugItems = analysisPayload.items || [];
+  const cx = analysisPayload.complexity;
+  const ds = analysisPayload.deep_scan;
+  const rec = ds?.recommendations || {};
+
+  if (scopeMode === 'suggest') return;
+
+  const wantedSet = new Set(sugItems.filter((x) => x.wanted).map((x) => x.feature));
+  if (scopeMode === 'replace' && (wantedSet.size > 0 || sugItems.length > 0)) {
+    const keepAuto = new Set(['PAGES', 'HOSTING_STORAGE', 'DESIGN_LEVEL']);
+    const curReqs = await all('SELECT id, feature FROM requirements WHERE project_id=?', pid);
+    for (const r of curReqs) {
+      if (!r.feature || (!wantedSet.has(r.feature) && !keepAuto.has(r.feature))) {
+        await run("UPDATE requirements SET decision='exclude', updated_at=datetime('now') WHERE id=?", r.id);
+        await run("UPDATE questions SET status='dropped' WHERE requirement_id=? AND status='open'", r.id);
+      }
+    }
+    const pRow = await one('SELECT pricing_json FROM projects WHERE id=?', pid);
+    if (pRow) {
+      const pr = JSON.parse(pRow.pricing_json || '{}');
+      pr.package_code = null; pr.package_price = null;
+      await run('UPDATE projects SET pricing_json=? WHERE id=?', JSON.stringify(pr), pid);
+    }
+  }
+
+  for (const it of sugItems) {
+    const ex = await one('SELECT * FROM requirements WHERE project_id=? AND feature=?', pid, it.feature);
+    if (it.inferred_basic && ex && ex.decision !== 'pending' && scopeMode !== 'replace') {
+      continue;
+    }
+    const decision = it.wanted ? 'include' : 'exclude';
+    const note = `Từ file "${doc.filename}": ${it.evidence}`;
+    let qtyToSet = it.quantity ?? null;
+    let srcKind = it.inferred_basic ? 'inferred' : 'client';
+    if (it.feature === 'DESIGN_LEVEL') {
+      const recLv = rec.design_level || cx?.recommended_design_level || cx?.level || 3;
+      if (!it.wanted) {
+        qtyToSet = ex?.quantity || recLv;
+      } else if (!it.explicit_level) {
+        qtyToSet = Math.max(Number(it.quantity || 3), recLv);
+        srcKind = 'inferred';
+      }
+    }
+    let rid = ex?.id;
+    if (ex) {
+      await run(
+        "UPDATE requirements SET decision=?, source_kind=?, quantity=COALESCE(?, quantity), acceptance=COALESCE(?, acceptance), notes=?, updated_at=datetime('now') WHERE id=?",
+        decision, srcKind, qtyToSet, it.acceptance || null, note, ex.id,
+      );
+      await run('UPDATE questions SET status=? WHERE requirement_id=? AND status=?', it.wanted ? 'open' : 'dropped', ex.id, it.wanted ? 'dropped' : 'open');
+    } else {
+      rid = await addRequirement(pid, user, {
+        feature: it.feature, quantity: qtyToSet ?? undefined, acceptance: it.acceptance,
+        notes: note, decision, source_kind: srcKind,
+      });
+    }
+    if (it.wanted && qtyToSet != null && rid && ['PAGES', 'DATA_PRODUCTS', 'DATA_POSTS', 'HOSTING_STORAGE'].includes(it.feature)) {
+      await run(
+        "UPDATE questions SET answer=?, status='answered' WHERE requirement_id=? AND status='open' AND blocking=1",
+        `Số lượng: ${qtyToSet} (đọc từ file ${doc.filename})`, rid,
+      );
+    }
+  }
+
+  // Tự điền ước lượng PAGES, HOSTING_STORAGE & DESIGN_LEVEL từ phân tích độ phức tạp tài liệu (nếu khách chưa chốt số riêng)
+  const hasExplicit = (code) => sugItems.some((x) => x.feature === code && x.wanted);
+  const hasAnyDesignItem = sugItems.some((x) => x.feature === 'DESIGN_LEVEL');
+
+  if (!hasExplicit('PAGES') && rec.estimated_pages) {
+    const exP = await one("SELECT * FROM requirements WHERE project_id=? AND feature='PAGES'", pid);
+    if (!exP || exP.decision !== 'include' || exP.source_kind === 'inferred' || scopeMode === 'replace') {
+      const noteP = `Ước lượng ~${rec.estimated_pages} mẫu trang (cấp S${rec.sitemap_level}) từ quét cấu trúc file "${doc.filename}"`;
+      let ridP = exP?.id;
+      if (exP) {
+        await run("UPDATE requirements SET decision='include', quantity=?, source_kind='inferred', notes=?, updated_at=datetime('now') WHERE id=?", rec.estimated_pages, noteP, exP.id);
+      } else {
+        ridP = await addRequirement(pid, user, { feature: 'PAGES', quantity: rec.estimated_pages, notes: noteP, decision: 'include', source_kind: 'inferred' });
+      }
+      if (ridP) await run("UPDATE questions SET answer=?, status='answered' WHERE requirement_id=? AND status='open' AND blocking=1", `Ước lượng ~${rec.estimated_pages} mẫu trang từ file ${doc.filename}`, ridP);
+    }
+  }
+
+  if (!hasExplicit('HOSTING_STORAGE') && rec.estimated_storage_gb) {
+    const exH = await one("SELECT * FROM requirements WHERE project_id=? AND feature='HOSTING_STORAGE'", pid);
+    if (!exH || exH.decision !== 'include' || exH.source_kind === 'inferred' || scopeMode === 'replace') {
+      const noteH = `Dự đoán ~${rec.estimated_storage_gb} GB lưu trữ từ quy mô dữ liệu file "${doc.filename}"`;
+      let ridH = exH?.id;
+      if (exH) {
+        await run("UPDATE requirements SET decision='include', quantity=?, source_kind='inferred', notes=?, updated_at=datetime('now') WHERE id=?", rec.estimated_storage_gb, noteH, exH.id);
+      } else {
+        ridH = await addRequirement(pid, user, { feature: 'HOSTING_STORAGE', quantity: rec.estimated_storage_gb, notes: noteH, decision: 'include', source_kind: 'inferred' });
+      }
+    }
+  }
+
+  const pRow = await one('SELECT brief, pricing_json FROM projects WHERE id=?', pid);
+  const pricing = JSON.parse(pRow?.pricing_json || '{}');
+  const hasWebComplexity = pricing.complexity && pricing.complexity.source !== 'file' && pricing.complexity.url;
+
+  if (!hasAnyDesignItem && cx?.level) {
+    const exDl = await one("SELECT * FROM requirements WHERE project_id=? AND feature='DESIGN_LEVEL'", pid);
+    if ((!exDl || exDl.source_kind === 'inferred' || scopeMode === 'replace') && (!hasWebComplexity || scopeMode === 'replace')) {
+      const recLv = rec.design_level || cx.recommended_design_level || cx.level;
+      // Tài liệu phức tạp từ M4 trở lên hoặc có nhiều phân hệ nghiệp vụ riêng → bật chế độ nền tảng HERO tương ứng; vẫn luôn mở thẻ so sánh Tiết kiệm (ZERO)
+      const autoMatch = recLv >= 4 || (ds?.custom_items?.length >= 3 && recLv >= 3);
+      const dlDec = autoMatch ? 'include' : 'exclude';
+      const dlQty = Math.max(2, recLv);
+      const dlNote = `Phân tích độ phức tạp file "${doc.filename}": ${cx.score}/${cx.max} điểm → M${recLv} (${cx.name})`;
+      if (exDl) {
+        await run("UPDATE requirements SET decision=?, quantity=?, source_kind='inferred', notes=?, updated_at=datetime('now') WHERE id=?", dlDec, dlQty, dlNote, exDl.id);
+      } else {
+        await addRequirement(pid, user, { feature: 'DESIGN_LEVEL', quantity: dlQty, notes: dlNote, decision: dlDec, source_kind: 'inferred' });
+      }
+    }
+  }
+
+  // Tự động đồng bộ các phân hệ lập trình đặc thù đã gom nhóm từ file vào dòng dự toán (source='manual', đánh dấu code='F<fid>_<idx>')
+  // để tương thích 100% ràng buộc CHECK(source IN ('auto','manual')) trên cả SQLite & Postgres cũ mà không cần migrate bảng.
+  if (scopeMode === 'replace') {
+    await run("DELETE FROM estimate_lines WHERE project_id=? AND source='manual' AND code LIKE 'F%'", pid);
+  } else {
+    await run("DELETE FROM estimate_lines WHERE project_id=? AND source='manual' AND code LIKE ?", pid, `F${fid}_%`);
+  }
+  const existingTitles = new Set((await all("SELECT title FROM estimate_lines WHERE project_id=? AND source='manual'", pid)).map((l) => String(l.title || '').toLowerCase()));
+  for (const [idx, cm] of (ds?.custom_items || []).entries()) {
+    const h = cm.wbs_hint;
+    if (!h) continue;
+    const key = h.title.toLowerCase();
+    if (existingTitles.has(key)) continue;
+    existingTitles.add(key);
+    await run(
+      "INSERT INTO estimate_lines (project_id, code, title, grp, role, unit, qty, o, m, p, source, manual_reason, billing_override, include, sort) VALUES (?,?,?,?,?,?,?,?,?,?,'manual',?,'extra',1,?)",
+      pid, `F${fid}_${idx + 1}`, h.title, h.grp, h.role, h.unit || 'module', Number(h.qty || 1), Number(h.o || 6), Number(h.m || 9), Number(h.p || 14),
+      `${h.manual_reason} (tự động từ file "${doc.filename}")`, 500 + idx,
+    );
+  }
+
+  if (cx) {
+    const cxWithFile = { ...cx, file_id: fid, filename: doc.filename };
+    pricing.file_complexity = cxWithFile;
+    if (!hasWebComplexity || scopeMode === 'replace') {
+      pricing.complexity = cxWithFile;
+    }
+    await run('UPDATE projects SET pricing_json=? WHERE id=?', JSON.stringify(pricing), pid);
+  }
+
+  // Lưu các yêu cầu đặc thù ngoài danh mục, cảnh báo rủi ro độ phức tạp và câu hỏi AI gợi ý vào Câu hỏi làm rõ (không tạo trùng)
+  const existingQs = new Set((await all('SELECT text FROM questions WHERE project_id=?', pid)).map((q) => q.text));
+  for (const u of (analysisPayload.unmapped || []).slice(0, 10)) {
+    const tierTag = u.tier_label ? ` [${u.tier_label}]` : '';
+    const qText = `[Từ file ${doc.filename}]${tierTag} Yêu cầu đặc thù ngoài danh mục chuẩn cần làm rõ / bóc tách riêng: ${u.title}`;
+    if (!existingQs.has(qText)) {
+      existingQs.add(qText);
+      await run('INSERT INTO questions (project_id, code, text, blocking) VALUES (?,?,?,0)', pid, await nextCode('questions', pid, 'Q'), qText);
+    }
+  }
+  for (const rk of (ds?.risks || []).slice(0, 5)) {
+    const qText = `[Cảnh báo độ phức tạp file ${doc.filename}] ${rk.title} — ${rk.mitigation}`;
+    if (!existingQs.has(qText)) {
+      existingQs.add(qText);
+      await run('INSERT INTO questions (project_id, code, text, blocking) VALUES (?,?,?,0)', pid, await nextCode('questions', pid, 'Q'), qText);
+    }
+  }
+  for (const q of (analysisPayload.open_questions || []).slice(0, 8)) {
+    const qText = `[Từ file ${doc.filename}] ${q}`;
+    if (!existingQs.has(qText)) {
+      existingQs.add(qText);
+      await run('INSERT INTO questions (project_id, code, text, blocking) VALUES (?,?,?,0)', pid, await nextCode('questions', pid, 'Q'), qText);
+    }
+  }
+
+  if (pRow && !String(pRow.brief || '').trim() && doc.text) {
+    const summary = `[Đính kèm file: ${doc.filename}]\n${doc.text.slice(0, 2500)}${doc.text.length > 2500 ? '\n…' : ''}`;
+    await run('UPDATE projects SET brief=? WHERE id=?', summary, pid);
+  }
+  await run("UPDATE projects SET rev=rev+1, updated_at=datetime('now') WHERE id=?", pid);
+  await syncAutoLines(pid);
+}
+
+async function saveAndApplyRequirementFile(pid, user, fileBuf, doc, { scopeMode = 'merge', preSug = null } = {}) {
+  const sug = preSug || await suggestFromDocument(catalog(), doc);
+  const analysisPayload = buildFileAnalysisPayload(doc, sug, scopeMode);
+
+  let fileRow;
+  await tx(async () => {
+    const ins = await run(
+      'INSERT INTO project_files (project_id, filename, content_type, size, extracted_text, analysis_json, uploaded_by) VALUES (?,?,?,?,?,?,?)',
+      pid, doc.filename, doc.contentType, doc.size, doc.text || null, JSON.stringify(analysisPayload), user.id,
+    );
+    const fid = Number(ins.lastInsertRowid);
+    const assetPath = `files/${pid}/${fid}-${safeAssetName(doc.filename)}`;
+    await run(
+      'INSERT INTO assets (path, content_type, data) VALUES (?,?,?) ON CONFLICT(path) DO UPDATE SET data=excluded.data, content_type=excluded.content_type',
+      assetPath, doc.contentType, fileBuf,
+    );
+    await run('UPDATE project_files SET asset_path=? WHERE id=?', assetPath, fid);
+    fileRow = { id: fid, project_id: pid, filename: doc.filename, content_type: doc.contentType, size: doc.size, uploaded_by: user.id, analysis: analysisPayload };
+
+    await applyFileAnalysisToProjectTx(pid, user, fid, doc, analysisPayload, scopeMode);
+
+    await audit({
+      project_id: pid, entity: 'project_file', entity_id: fid, user_id: user.id, action: 'upload',
+      after: {
+        filename: doc.filename, size: doc.size, kind: doc.kind, scope_mode: scopeMode,
+        matched: (analysisPayload.items || []).length, unmapped: (analysisPayload.unmapped || []).length,
+        complexity_level: analysisPayload.complexity?.level || null, complexity_score: analysisPayload.complexity?.score ?? null,
+      },
+    });
+  });
+
+  return { file: fileRow, analysis: analysisPayload };
+}
+
+// Tạo hồ sơ mới trực tiếp từ file tính năng của khách (1 bước từ trang chủ → có giá ngay)
+app.post('/api/projects/from-file', h(async (req, res) => {
+  need(req, 'project.edit');
+  const { fileBuf, doc, fields } = await parseUploadedRequirement(req);
+  const rawDomains = [].concat(fields.ref_urls || []).flatMap((x) => String(x || '').split(/[\s,;]+/)).map((x) => x.trim()).filter(Boolean);
+  const bad = rawDomains.find((x) => !normalizeDomain(x));
+  if (bad) throw new HttpError(400, `"${bad}" không phải tên miền hợp lệ — ví dụ: bachhoaxanh.com`);
+
+  const sug = await suggestFromDocument(catalog(), doc);
+  const firstUrl = rawDomains.map(normalizeDomain)[0];
+  const custName = String(fields.customer_name || '').trim() || sug.meta?.customer_name || null;
+  const custContact = String(fields.customer_contact || '').trim() || sug.meta?.customer_contact || null;
+  const budgetRaw = fields.budget ? Number(String(fields.budget).replace(/[^\d]/g, '')) : (sug.meta?.budget || null);
+  const budget = Number.isFinite(budgetRaw) && budgetRaw > 0 ? budgetRaw : null;
+  const fileTitle = path.basename(doc.filename, path.extname(doc.filename)).replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const projName = String(fields.name || '').trim() || (firstUrl ? domainOf(firstUrl) : '') || custName || fileTitle || 'Báo giá từ file yêu cầu';
+  const userBrief = String(fields.brief || '').trim();
+  const pol = parseSetting(await activeSetting('policy'));
+
+  const id = await tx(async () => {
+    const n = Number((await one('SELECT COUNT(*) n FROM projects')).n) + 1;
+    const code = `HS${new Date().toISOString().slice(2, 7).replace('-', '')}-${String(n).padStart(3, '0')}`;
+    const r = await run(
+      'INSERT INTO projects (code, name, customer_name, customer_contact, project_type, site_kind, brief, budget, owner_id, pricing_json) VALUES (?,?,?,?,?,?,?,?,?,?)',
+      code, projName, custName, custContact, fields.project_type || 'new', fields.site_kind || 'catalog', userBrief || null, budget, req.user.id,
+      JSON.stringify({ mode: 'package', package_code: null, package_price: null, discount_pct: 0, extra_addons: [], recurring: [], risk_override: {}, valid_days: pol?.data.quote_valid_days ?? 30, payment_terms: pol?.data.default_payment_terms || '' }),
+    );
+    const pid = Number(r.lastInsertRowid);
+    const seen = new Set();
+    for (const u of rawDomains) {
+      const url = normalizeDomain(u);
+      if (!url || seen.has(domainOf(url))) continue;
+      seen.add(domainOf(url));
+      const rr = await run('INSERT INTO refs (project_id, url, learn_notes) VALUES (?,?,?)', pid, url, null);
+      if (PERMS['survey.run'].includes(req.user.role)) await queueSurvey(pid, Number(rr.lastInsertRowid), url, 20, req.user.id);
+    }
+    for (const rk of catalog().default_risks) await run('INSERT INTO risks (project_id, title, prob_pct, impact) VALUES (?,?,?,?)', pid, rk.title, rk.prob_pct, rk.impact);
+    for (const [i, q] of catalog().general_questions.entries()) await run('INSERT INTO questions (project_id, code, text, blocking) VALUES (?,?,?,?)', pid, `Q${String(i + 1).padStart(3, '0')}`, q.text, q.blocking ? 1 : 0);
+    await audit({ project_id: pid, entity: 'project', entity_id: pid, user_id: req.user.id, action: 'create_from_file', after: { name: projName, customer_name: custName, filename: doc.filename } });
+    return pid;
+  });
+
+  const saved = await saveAndApplyRequirementFile(id, req.user, fileBuf, doc, { scopeMode: 'merge', preSug: sug });
+  if (userBrief) await applyBrief(id, req.user, userBrief);
+  kickQueue();
+  const st = await projectState(id);
+  res.json({
+    id,
+    file: saved.file,
+    analysis: saved.analysis,
+    preview: {
+      package_code: st.build.input.package?.code || null,
+      price_net: st.preview.price_net ?? 0,
+      total_incl_vat: st.preview.total_incl_vat ?? 0,
+    },
+  });
+}));
+
+// Upload file yêu cầu tính năng vào hồ sơ đang mở → đọc & cập nhật giá ngay
+app.post('/api/projects/:id/requirement-file', h(async (req, res) => {
+  need(req, 'requirement.edit');
+  const pid = Number(req.params.id);
+  await projectOr404(pid, 'id');
+  const { fileBuf, doc, fields } = await parseUploadedRequirement(req);
+  const scopeMode = ['merge', 'replace', 'suggest'].includes(fields.scope_mode) ? fields.scope_mode : 'merge';
+  const saved = await saveAndApplyRequirementFile(pid, req.user, fileBuf, doc, { scopeMode });
+  const st = await projectState(pid);
+  res.json({
+    ok: true,
+    file: saved.file,
+    analysis: saved.analysis,
+    preview: {
+      package_code: st.build.input.package?.code || null,
+      price_net: st.preview.price_net ?? 0,
+      total_incl_vat: st.preview.total_incl_vat ?? 0,
+    },
+  });
+}));
+
+app.get('/api/projects/:id/files/:fid/download', h(async (req, res) => {
+  const pid = Number(req.params.id);
+  const fid = Number(req.params.fid);
+  const f = await one('SELECT * FROM project_files WHERE id=? AND project_id=?', fid, pid);
+  if (!f) throw new HttpError(404, 'Không tìm thấy file đính kèm.');
+  const disp = `attachment; filename="${safeAssetName(f.filename)}"; filename*=UTF-8''${encodeURIComponent(f.filename)}`;
+  if (f.asset_path) {
+    const a = await one('SELECT content_type, data FROM assets WHERE path=?', f.asset_path);
+    if (a) return res.type(a.content_type || f.content_type).set('Content-Disposition', disp).send(Buffer.from(a.data));
+  }
+  return res.type('text/plain; charset=utf-8').set('Content-Disposition', `attachment; filename="${safeAssetName(f.filename)}.txt"`).send(f.extracted_text || '');
+}));
+
+// Quét chi tiết lại file tính năng đã tải lên & phân tích lại độ phức tạp mà không cần upload lại
+app.post('/api/projects/:id/files/:fid/rescan', h(async (req, res) => {
+  need(req, 'requirement.edit');
+  const pid = Number(req.params.id);
+  const fid = Number(req.params.fid);
+  await projectOr404(pid, 'id');
+  const f = await one('SELECT * FROM project_files WHERE id=? AND project_id=?', fid, pid);
+  if (!f) throw new HttpError(404, 'Không tìm thấy file đính kèm.');
+
+  const prevAnalysis = JSON.parse(f.analysis_json || 'null') || {};
+  const scopeMode = ['merge', 'replace', 'suggest'].includes(req.body?.scope_mode)
+    ? req.body.scope_mode
+    : (prevAnalysis.scope_mode || 'merge');
+
+  let doc = {
+    filename: f.filename,
+    contentType: f.content_type || 'text/plain',
+    size: Number(f.size || 0),
+    kind: prevAnalysis.kind || 'txt',
+    pages: prevAnalysis.pages || null,
+    text: f.extracted_text || '',
+    rawBlock: null,
+  };
+  if (f.asset_path) {
+    const asset = await one('SELECT content_type, data FROM assets WHERE path=?', f.asset_path);
+    if (asset?.data) {
+      try {
+        doc = await extractRequirementFile(f.filename, Buffer.from(asset.data), asset.content_type || f.content_type);
+      } catch {
+        // giữ nguyên extracted_text đã lưu nếu giải nén lại gặp lỗi
+      }
+    }
+  }
+
+  const keepOverrides = req.body?.reset_overrides ? {} : (prevAnalysis.complexity?.overrides || {});
+  const sug = await suggestFromDocument(catalog(), doc);
+  const analysisPayload = buildFileAnalysisPayload(doc, sug, scopeMode, keepOverrides);
+
+  await tx(async () => {
+    await run(
+      'UPDATE project_files SET extracted_text=?, analysis_json=? WHERE id=?',
+      doc.text || f.extracted_text || null, JSON.stringify(analysisPayload), fid,
+    );
+    await applyFileAnalysisToProjectTx(pid, req.user, fid, doc, analysisPayload, scopeMode);
+    await audit({
+      project_id: pid, entity: 'project_file', entity_id: fid, user_id: req.user.id, action: 'rescan',
+      after: {
+        filename: f.filename, scope_mode: scopeMode,
+        matched: (analysisPayload.items || []).length,
+        custom: analysisPayload.deep_scan?.doc_stats?.custom_item_count ?? 0,
+        complexity_level: analysisPayload.complexity?.level || null,
+        complexity_score: analysisPayload.complexity?.score ?? null,
+      },
+    });
+  });
+
+  const st = await projectState(pid);
+  res.json({
+    ok: true,
+    file: { id: fid, project_id: pid, filename: f.filename, size: f.size, analysis: analysisPayload },
+    analysis: analysisPayload,
+    preview: {
+      package_code: st.build.input.package?.code || null,
+      price_net: st.preview.price_net ?? 0,
+      total_incl_vat: st.preview.total_incl_vat ?? 0,
+    },
+  });
+}));
+
+// Chuyển / chốt các hạng mục đặc thù phát hiện từ file sang dòng dự toán WBS chính thức (dành cho Kỹ thuật / Quản trị)
+app.post('/api/projects/:id/files/:fid/add-custom-lines', h(async (req, res) => {
+  need(req, 'estimate.edit');
+  const pid = Number(req.params.id);
+  const fid = Number(req.params.fid);
+  await projectOr404(pid, 'id');
+  const f = await one('SELECT * FROM project_files WHERE id=? AND project_id=?', fid, pid);
+  if (!f) throw new HttpError(404, 'Không tìm thấy file đính kèm.');
+  const analysis = JSON.parse(f.analysis_json || 'null') || {};
+  const customItems = analysis.deep_scan?.custom_items || (analysis.unmapped || []).filter((u) => u.wbs_hint);
+  if (!customItems.length) throw new HttpError(400, 'File này không có hạng mục đặc thù ngoài gói cần thêm vào WBS.');
+
+  const pickedIdx = Array.isArray(req.body?.indices) ? new Set(req.body.indices.map(Number)) : null;
+  const targets = customItems.filter((c, i) => c.wbs_hint && (!pickedIdx || pickedIdx.has(i)));
+  if (!targets.length) throw new HttpError(400, 'Chưa chọn hạng mục đặc thù hợp lệ.');
+
+  let added = 0; let skipped = 0;
+  await tx(async () => {
+    const curLines = await all('SELECT id, code, title, source FROM estimate_lines WHERE project_id=?', pid);
+    const byTitle = new Map(curLines.map((l) => [String(l.title || '').toLowerCase(), l]));
+    for (const c of targets) {
+      const h = c.wbs_hint;
+      const ex = byTitle.get(h.title.toLowerCase());
+      if (ex) {
+        if (/^F\d+_/.test(ex.code || '')) {
+          await run('UPDATE estimate_lines SET code=NULL, include=1 WHERE id=?', ex.id);
+          ex.code = null;
+          added++;
+        } else {
+          skipped++;
+        }
+        continue;
+      }
+      const ins = await run(
+        "INSERT INTO estimate_lines (project_id, code, title, grp, role, unit, qty, o, m, p, source, manual_reason, billing_override, sort) VALUES (?,?,?,?,?,?,?,?,?,?,'manual',?,'extra',999)",
+        pid, null, h.title, h.grp, h.role, h.unit || 'module', Number(h.qty || 1), Number(h.o || 6), Number(h.m || 10), Number(h.p || 18),
+        `${h.manual_reason} (từ file "${f.filename}")`,
+      );
+      byTitle.set(h.title.toLowerCase(), { id: Number(ins.lastInsertRowid), code: null, title: h.title, source: 'manual' });
+      added++;
+    }
+    if (added > 0) {
+      await run("UPDATE projects SET rev=rev+1, updated_at=datetime('now') WHERE id=?", pid);
+      await audit({
+        project_id: pid, entity: 'project_file', entity_id: fid, user_id: req.user.id, action: 'add_custom_wbs',
+        after: { filename: f.filename, added, skipped },
+      });
+    }
+  });
+
+  const st = await projectState(pid);
+  res.json({
+    ok: true,
+    added,
+    skipped,
+    preview: {
+      package_code: st.build.input.package?.code || null,
+      price_net: st.preview.price_net ?? 0,
+      extras_sell: st.preview.extras_sell ?? 0,
+      total_incl_vat: st.preview.total_incl_vat ?? 0,
+    },
+  });
+}));
+
+// Bật / tắt một phân hệ đặc thù bóc tách từ file ngay trên màn hình Báo giá nhanh (dành cho cả Sale, Kỹ thuật & Quản trị)
+app.post('/api/projects/:id/file-lines/:lid/toggle', h(async (req, res) => {
+  need(req, 'requirement.edit');
+  const pid = Number(req.params.id);
+  const lid = Number(req.params.lid);
+  const line = await one("SELECT * FROM estimate_lines WHERE id=? AND project_id=? AND source='manual'", lid, pid);
+  if (!line) throw new HttpError(404, 'Không tìm thấy dòng phân hệ đặc thù.');
+  const inc = req.body?.include ? 1 : 0;
+  await tx(async () => {
+    await run('UPDATE estimate_lines SET include=? WHERE id=?', inc, lid);
+    await run("UPDATE projects SET rev=rev+1, updated_at=datetime('now') WHERE id=?", pid);
+    await audit({
+      project_id: pid, entity: 'estimate_line', entity_id: lid, user_id: req.user.id, action: 'toggle_file_module',
+      before: { include: line.include }, after: { include: inc, title: line.title },
+    });
+  });
+  const st = await projectState(pid);
+  res.json({
+    ok: true,
+    include: !!inc,
+    preview: {
+      package_code: st.build.input.package?.code || null,
+      price_net: st.preview.price_net ?? 0,
+      extras_sell: st.preview.extras_sell ?? 0,
+      total_incl_vat: st.preview.total_incl_vat ?? 0,
+    },
+  });
+}));
+
+app.delete('/api/projects/:id/files/:fid', h(async (req, res) => {
+  need(req, 'requirement.edit');
+  const pid = Number(req.params.id);
+  const fid = Number(req.params.fid);
+  const f = await one('SELECT id, filename, asset_path FROM project_files WHERE id=? AND project_id=?', fid, pid);
+  if (!f) throw new HttpError(404, 'Không tìm thấy file đính kèm.');
+  await tx(async () => {
+    if (f.asset_path) await run('DELETE FROM assets WHERE path=?', f.asset_path);
+    await run("DELETE FROM estimate_lines WHERE project_id=? AND source='manual' AND code LIKE ?", pid, `F${fid}_%`);
+    await run('DELETE FROM project_files WHERE id=?', fid);
+    await audit({ project_id: pid, entity: 'project_file', entity_id: fid, user_id: req.user.id, action: 'delete', before: { filename: f.filename } });
+  });
+  res.json({ ok: true });
+}));
+
 // ---------- Báo giá nhanh ----------
 // Phân tích mô tả và áp dụng: khách muốn → Làm, khách nói không → Bỏ (không ghi đè quyết định đã có).
 async function applyBrief(pid, user, brief) {
@@ -191,8 +864,9 @@ async function applyBrief(pid, user, brief) {
     for (const it of sug.items) {
       const ex = await one('SELECT * FROM requirements WHERE project_id=? AND feature=?', pid, it.feature);
       if (ex && ex.decision !== 'pending') continue;
-      if (ex) await run("UPDATE requirements SET decision=?, source_kind='client', quantity=COALESCE(?, quantity), updated_at=datetime('now') WHERE id=?", it.wanted ? 'include' : 'exclude', it.quantity ?? null, ex.id);
-      else await addRequirement(pid, user, { feature: it.feature, quantity: it.quantity ?? undefined, acceptance: it.acceptance, notes: 'Từ mô tả: ' + it.evidence, decision: it.wanted ? 'include' : 'exclude' });
+      const srcKind = it.inferred_basic ? 'inferred' : 'client';
+      if (ex) await run("UPDATE requirements SET decision=?, source_kind=?, quantity=COALESCE(?, quantity), updated_at=datetime('now') WHERE id=?", it.wanted ? 'include' : 'exclude', srcKind, it.quantity ?? null, ex.id);
+      else await addRequirement(pid, user, { feature: it.feature, quantity: it.quantity ?? undefined, acceptance: it.acceptance, notes: 'Từ mô tả: ' + it.evidence, decision: it.wanted ? 'include' : 'exclude', source_kind: srcKind });
     }
     await syncAutoLines(pid);
   });
@@ -258,6 +932,8 @@ app.get('/api/projects/:id', h(async (req, res) => {
     project: { ...p, pricing: JSON.parse(p.pricing_json), pricing_json: undefined },
     status: st.status, status_label: STATUS_LABEL[st.status],
     refs: await all('SELECT * FROM refs WHERE project_id=? ORDER BY id', id),
+    files: (await all('SELECT id, project_id, filename, content_type, size, uploaded_by, created_at, analysis_json FROM project_files WHERE project_id=? ORDER BY id DESC', id))
+      .map((f) => ({ ...f, analysis: JSON.parse(f.analysis_json || 'null'), analysis_json: undefined })),
     runs: (await all('SELECT * FROM analysis_runs WHERE project_id=? ORDER BY id DESC', id)).map((r) => ({ ...r, coverage: JSON.parse(r.coverage_json || 'null'), robots: JSON.parse(r.robots_json || 'null'), templates: JSON.parse(r.templates_json || '[]'), coverage_json: undefined, robots_json: undefined, templates_json: undefined })),
     evidence: await all('SELECT * FROM evidence WHERE project_id=? ORDER BY id', id),
     requirements: (await all('SELECT * FROM requirements WHERE project_id=? ORDER BY id', id)).map((r) => ({ ...r, evidence_codes: JSON.parse(r.evidence_codes) })),
@@ -541,9 +1217,10 @@ async function buildInput(pid) {
   const reqs = await all('SELECT * FROM requirements WHERE project_id=?', pid);
   const dbLines = await all('SELECT * FROM estimate_lines WHERE project_id=? ORDER BY sort, id', pid);
   let lines = dbLines.map((l) => ({ id: l.id, code: l.code, title: l.title, group: l.grp, role: l.role, unit: l.unit, qty: l.qty, o: l.o, m: l.m, p: l.p, feature: l.feature, requirement_id: l.requirement_id, source: l.source, billing_override: l.billing_override, include: !!l.include }));
-  // Chưa bấm "Sinh dự toán" → dùng định mức chuẩn tạm thời để luôn có giá xem trước.
-  const provisionalLines = !dbLines.length && reqs.some((r) => r.decision === 'include');
-  if (provisionalLines) lines = buildAutoLines(catalog(), reqs).map((l) => ({ ...l, provisional: true }));
+  // Chưa bấm "Sinh dự toán" → dùng định mức chuẩn tạm thời để luôn có giá xem trước (giữ kèm dòng thêm tay nếu có).
+  const hasAuto = dbLines.some((l) => l.source === 'auto');
+  const provisionalLines = !hasAuto && reqs.some((r) => r.decision === 'include');
+  if (provisionalLines) lines = [...buildAutoLines(catalog(), reqs).map((l) => ({ ...l, provisional: true })), ...lines];
   const pkgData = pkgDataWith(pol?.data);
   let pkg = null; let addons = []; let applied = null;
   const mode = pricing.mode === 'cost' ? 'cost' : 'package';
@@ -651,8 +1328,8 @@ async function simulatePrice(pid, b, reqs, { autoPackage = false } = {}) {
 async function designOptions(pid, b, current) {
   const cx = refreshAssessment(b.pricing.complexity);
   const dl = current.find((r) => r.feature === 'DESIGN_LEVEL');
-  if (!cx || !dl) return null;
-  const level = Number(dl.quantity || cx.level);
+  if (!dl) return null;
+  const level = Number(dl.quantity || cx?.level || 3);
   const set = (decision) => current.map((r) => (r.feature === 'DESIGN_LEVEL' ? { ...r, decision, quantity: level } : r));
   const m = await simulatePrice(pid, b, set('include'), { autoPackage: true });
   const e = await simulatePrice(pid, b, set('exclude'), { autoPackage: true });
@@ -787,27 +1464,42 @@ app.post('/api/projects/:id/apply-plan', h(async (req, res) => {
   res.json({ ok: true });
 }));
 
-// Sale chỉnh một tiêu chí đo lường (vd. sitemap không đọc được → chọn đúng quy mô). band=null → quay về số đo tự động.
+// Sale chỉnh một tiêu chí đo lường (vd. sitemap không đọc được hoặc chỉnh tiêu chí độ phức tạp tài liệu). band=null → quay về số đo tự động.
 app.post('/api/projects/:id/measure', h(async (req, res) => {
   need(req, 'requirement.decide');
   const pid = Number(req.params.id);
-  const rub = RUBRIC.find((r) => r.key === req.body.key);
-  if (!rub) throw new HttpError(400, 'Tiêu chí không hợp lệ');
   const band = req.body.band === null || req.body.band === '' || req.body.band === undefined ? null : Number(req.body.band);
-  if (band !== null && !(Number.isInteger(band) && band >= 0 && band < rub.bands.length)) throw new HttpError(400, 'Mức không hợp lệ');
   let out;
   await tx(async () => {
     const p = await projectOr404(pid, 'pricing_json');
     const pricing = JSON.parse(p.pricing_json || '{}');
     const c = pricing.complexity;
     if (!c?.measured) throw new HttpError(409, 'Hồ sơ đo theo cách cũ — bấm "Quét lại" để đo theo bảng tiêu chí mới.');
+    const isFile = c.source === 'file';
+    const activeRubric = isFile ? FILE_RUBRIC : RUBRIC;
+    const assessFn = isFile ? assessFileComplexity : assessComplexity;
+    const rub = activeRubric.find((r) => r.key === req.body.key);
+    if (!rub) throw new HttpError(400, 'Tiêu chí không hợp lệ');
+    if (band !== null && !(Number.isInteger(band) && band >= 0 && band < rub.bands.length)) throw new HttpError(400, 'Mức không hợp lệ');
+
     const overrides = { ...(c.overrides || {}) };
     const before = overrides[rub.key] ?? null;
-    if (band === null || band === assessComplexity(c.measured, {}).rows.find((r) => r.key === rub.key).auto_band) delete overrides[rub.key];
+    if (band === null || band === assessFn(c.measured, {}).rows.find((r) => r.key === rub.key).auto_band) delete overrides[rub.key];
     else overrides[rub.key] = band;
-    const a = assessComplexity(c.measured, overrides);
+    const a = assessFn(c.measured, overrides);
     pricing.complexity = { ...c, ...a, overrides };
-    // chỉnh số đo là sửa ĐÁNH GIÁ web mẫu, không phải phát sinh → giá gốc theo mức mới
+    if (isFile) {
+      pricing.file_complexity = pricing.complexity;
+      if (c.file_id) {
+        const fRow = await one('SELECT analysis_json FROM project_files WHERE id=? AND project_id=?', Number(c.file_id), pid);
+        if (fRow?.analysis_json) {
+          const fa = JSON.parse(fRow.analysis_json);
+          fa.complexity = pricing.complexity;
+          await run('UPDATE project_files SET analysis_json=? WHERE id=?', JSON.stringify(fa), Number(c.file_id));
+        }
+      }
+    }
+    // chỉnh số đo là sửa ĐÁNH GIÁ web mẫu / tài liệu, không phải phát sinh → giá gốc theo mức mới
     if (pricing.baseline?.features && 'DESIGN_LEVEL' in pricing.baseline.features && !pricing.baseline.manual) pricing.baseline.features.DESIGN_LEVEL = a.level;
     await run("UPDATE projects SET pricing_json=?, rev=rev+1, updated_at=datetime('now') WHERE id=?", JSON.stringify(pricing), pid);
     const dl = await one("SELECT * FROM requirements WHERE project_id=? AND feature='DESIGN_LEVEL'", pid);

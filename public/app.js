@@ -1,6 +1,10 @@
 // Giao diện công cụ báo giá — SPA thuần JS, không cần build.
 const $app = document.getElementById('app');
-const S = { users: [], me: null, meta: null, project: null, tab: 'profile', rec: null, briefSug: null, versionView: null, poll: null, featView: 'cat' };
+const S = {
+  users: [], me: null, meta: null, project: null, tab: 'profile', rec: null, briefSug: null, versionView: null, poll: null,
+  featView: 'cat', featQuery: '', openFileScans: new Set(),
+  uploadingFile: false, pickerOpenUntil: 0, fileTarget: null, uploadStatus: null,
+};
 
 // ---------- tiện ích ----------
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -15,6 +19,14 @@ async function api(url, method = 'GET', body) {
   if (!r.ok) { const extra = j.checks ? ': ' + j.checks.map((c) => c.message).join(' | ') : ''; throw Object.assign(new Error((j.error || r.statusText || 'Lỗi máy chủ ' + r.status) + extra), { status: r.status }); }
   return j;
 }
+async function apiUpload(url, formData) {
+  const r = await fetch(url, { method: 'POST', headers: { 'x-user-id': String(S.me?.id || '') }, body: formData });
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401 && j.code === 'LOGIN_REQUIRED') { boot(); throw new Error('Phiên đăng nhập đã hết, vui lòng đăng nhập lại.'); }
+  if (!r.ok) { const extra = j.checks ? ': ' + j.checks.map((c) => c.message).join(' | ') : ''; throw Object.assign(new Error((j.error || r.statusText || 'Lỗi máy chủ ' + r.status) + extra), { status: r.status }); }
+  return j;
+}
+const FILE_ACCEPT = '.docx,.doc,.xlsx,.xls,.csv,.tsv,.pdf,.pptx,.rtf,.txt,.md,.json,.html,.htm,.odt,.ods,.png,.jpg,.jpeg,.webp';
 const can = (p) => !!S.meta?.perms?.[p];
 const ROLE = { sales: 'Sales', tech: 'Kỹ thuật', pricing_manager: 'Quản lý giá', admin: 'Quản trị' };
 const SRC = { observed: ['Quan sát được', 'ok'], client: ['Khách yêu cầu', 'accent'], inferred: ['Suy luận', 'warn'], unverified: ['Chưa kiểm tra được', 'err'] };
@@ -54,7 +66,7 @@ async function boot() {
   route();
 }
 function localStorageGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
-function localStorageSet(k, v) { try { localStorage.setItem(k, v); } catch {} }
+function localStorageSet(k, v) { try { localStorage.setItem(k, v); } catch { } }
 async function loadMeta() { S.meta = await api('/api/meta'); storageBanner(); }
 // Máy chủ chưa nối CSDL bền vững (Vercel chưa có Postgres) → dữ liệu có thể mất bất cứ lúc nào: báo rõ cho người dùng.
 function storageBanner() {
@@ -89,13 +101,22 @@ async function viewProjects() {
     </div>
   </div>
   ${can('project.edit') ? `<div class="panel" style="border-color:var(--accent);box-shadow:0 2px 8px rgba(0,0,0,.04)">
-    <h3 style="margin-top:0">⚡ Báo giá nhanh theo web mẫu</h3>
+    <h3 style="margin-top:0">⚡ Báo giá nhanh theo Web mẫu hoặc File tính năng khách gửi</h3>
     <div class="row" style="gap:8px">
-      <input id="np_domain" placeholder="Nhập tên miền web mẫu hoặc web của khách (vd: tuongnguyenwater.com)" autocomplete="off" style="flex:1;min-width:260px;font-size:15px;padding:10px 14px">
+      <input id="np_domain" placeholder="Cách 1: Nhập tên miền web mẫu hoặc web của khách (vd: tuongnguyenwater.com)" autocomplete="off" style="flex:1;min-width:260px;font-size:15px;padding:10px 14px">
       <button class="primary" data-act="createProject" style="padding:10px 22px;font-size:15px;white-space:nowrap">🔍 Quét & báo giá</button>
     </div>
-    <p class="small muted" style="margin:6px 0 0">💡 Chỉ cần tên miền — hệ thống tự động bóc tách quy mô, nhận diện tính năng và tính giá trọn gói (1–3 phút).</p>
-    <details style="margin-top:8px"><summary class="small">Thêm tên khách / mô tả nhu cầu (không bắt buộc)</summary>
+    <div class="upload-box home-upload" data-dropzone="home" style="margin-top:10px">
+      <div class="upload-row">
+        <div>
+          <div class="upload-title">📄 Cách 2: Upload file tính năng theo yêu cầu của khách</div>
+          <div class="small muted">Kéo thả hoặc bấm chọn file Word (.docx, .doc), Excel (.xlsx, .xls), CSV, PDF, PowerPoint (.pptx), TXT — tự đọc yêu cầu và tính giá ngay</div>
+        </div>
+        <button type="button" class="secondary" data-act="pickHomeFile" id="np_file_btn" style="padding:8px 16px;white-space:nowrap">📎 Chọn file tính năng & Báo giá</button>
+      </div>
+      ${S.uploadStatus?.zone === 'home' ? `<div class="upload-feedback ${S.uploadStatus.err ? 'err' : 'info'}">${esc(S.uploadStatus.msg)}</div>` : ''}
+    </div>
+    <details style="margin-top:8px"><summary class="small">Thêm tên khách / mô tả nhu cầu (không bắt buộc — có thể điền trước khi quét hoặc tải file)</summary>
       <div class="grid2" style="margin-top:8px">
         <label class="f">Khách hàng<input id="np_customer" placeholder="Tên khách hàng / công ty"></label>
         <label class="f">Khách cần gì?<input id="np_brief" placeholder="Ví dụ: bán nước uống, đặt hàng online, 2 ngôn ngữ"></label>
@@ -131,12 +152,12 @@ function restoreUi({ focus, dirty }) {
   for (const [sel, v] of dirty) { const el = $app.querySelector(sel); if (el) el.value = v; }
   if (focus?.sel) {
     const el = $app.querySelector(focus.sel);
-    if (el) { el.focus({ preventScroll: true }); try { if (focus.start != null) el.setSelectionRange(focus.start, focus.end); } catch {} }
+    if (el) { el.focus({ preventScroll: true }); try { if (focus.start != null) el.setSelectionRange(focus.start, focus.end); } catch { } }
   }
 }
 
 async function openProject(id, keepScroll, fromPoll) {
-  if (fromPoll && isEditing()) return; // để lần cập nhật sau
+  if (fromPoll && (isEditing() || S.uploadingFile || Date.now() < S.pickerOpenUntil)) return; // không vẽ lại DOM khi đang mở hộp thoại chọn file / đang tải file
   const y = window.scrollY;
   let project; let rec; let quick;
   try {
@@ -150,7 +171,7 @@ async function openProject(id, keepScroll, fromPoll) {
       <p><a href="#/">← Về danh sách hồ sơ</a> · <a href="#/p/${id}" onclick="location.reload()">Thử lại</a></p></div>`;
     return;
   }
-  if (fromPoll && isEditing()) return; // người dùng bắt đầu gõ trong lúc chờ mạng
+  if (fromPoll && (isEditing() || S.uploadingFile || Date.now() < S.pickerOpenUntil)) return; // người dùng vừa bấm chọn file hoặc gõ chữ trong lúc chờ mạng
   S.project = project; S.rec = rec; S.quick = quick;
   const ui = captureUi();
   renderProject();
@@ -189,31 +210,69 @@ function renderProject() {
 // ---------- BÁO GIÁ NHANH (1 màn hình) ----------
 // Danh mục tính năng xếp theo CẤP GÓI matbao.ws: mỗi tính năng nằm ở nhóm của gói rẻ nhất có nó
 // (máy chủ tính từ bảng tiêu chí — tự đổi khi đồng bộ lại giá). Thứ tự trong nhóm theo mục dưới đây.
-const QUICK_FEATURES = ['SEARCH', 'FILTER', 'CONTACT_FORM', 'CHAT_ZALO', 'MESSENGER', 'PHONE_CALL', 'MAP', 'SOCIAL', 'ANALYTICS', 'SEO', 'PAYMENT_ONLINE', 'OMNI_SYNC', 'DATA_MIGRATION',
-  'PRODUCT_CATALOG', 'CART', 'BLOG', 'MULTILANG', 'BOOKING', 'LANDING', 'TRACKING', 'MEMBER_LOGIN', 'LOYALTY', 'OMNI_CONTENT', 'AI_ASSISTANT', 'INTERNATIONAL', 'ERP_INTEGRATION', 'SHIPPING'];
+// Danh mục tính năng & tiêu chí lấy từ https://www.matbao.ws/ (bảng 71 tiêu chí ZERO/HERO, Website Factory, Advisor & dịch vụ đi kèm).
+// Xếp theo CẤP GÓI khi đổi sang chế độ xem theo bậc gói (máy chủ tự tính từ bảng tiêu chí matbao.ws).
+const QUICK_FEATURES = [
+  'PRODUCT_CATALOG', 'FILTER', 'CART', 'PAYMENT_COD', 'PAYMENT_ONLINE', 'PAYMENT_INTL', 'SHIPPING', 'ORDER_NOTIFY_ZALO', 'EMAIL_MONTHLY', 'BOOKING',
+  'RESPONSIVE', 'BANNER_DESIGN', 'LOGO_DESIGN', 'SECTION_CUSTOM', 'DXL_QUOTA', 'BRAND_STORY', 'LANDING', 'PAGE_SPEED', 'CACHE_CDN',
+  'PHONE_CALL', 'CHAT_ZALO', 'MESSENGER', 'CONTACT_FORM', 'LEAD_CHATBOT', 'MAP', 'SEARCH', 'BLOG', 'SOCIAL', 'SEO', 'GSC_INDEX', 'SEO_ASSISTANT', 'ANALYTICS', 'QR_GAME',
+  'FILE_DATA_IMPORT', 'MARKETPLACE_IMPORT', 'DATA_MIGRATION', 'OMNI_SYNC', 'OMNI_CONTENT', 'MULTILANG', 'MEMBER_LOGIN', 'LOYALTY', 'TRACKING', 'AI_ASSISTANT', 'INTERNATIONAL', 'ERP_INTEGRATION',
+  'SSL_BACKUP', 'FREE_DOMAIN', 'BCT_NOTIFY', 'LIVE_TRAINING', 'SOURCE_HANDOVER',
+];
+const INLINE_QTY_FEATURES = new Set(['MULTILANG', 'BANNER_DESIGN', 'LOGO_DESIGN', 'EMAIL_MONTHLY', 'DXL_QUOTA', 'SECTION_CUSTOM', 'LANDING', 'PAYMENT_ONLINE', 'PAYMENT_INTL', 'DATA_MIGRATION']);
 const FEATURE_NOTE = {
-  PAYMENT_ONLINE: 'Gói có QR BIDV miễn phí; VNPay/MoMo tính thêm',
-  OMNI_SYNC: (t) => (t?.paid_until ? `+500.000 ₫ ở gói dưới ${t.paid_until}, miễn phí từ ${t.paid_until}` : ''),
+  PAYMENT_COD: 'Gói nào cũng có sẵn COD & chuyển khoản ngân hàng',
+  PAYMENT_ONLINE: 'Gói có sẵn Smart QR BIDV miễn phí; cổng VNPay/MoMo tính thêm',
+  PAYMENT_INTL: 'Stripe, PayPal, Visa/Mastercard đa tiền tệ (có từ HERO 6 hoặc tính riêng)',
+  ORDER_NOTIFY_ZALO: 'Tự động báo đơn mới vào nhóm Zalo / Telegram (có sẵn từ ZERO 5 & HERO)',
+  EMAIL_MONTHLY: 'Gói gồm sẵn 50 – 2.500 email/tháng; vượt hạn mức mua thêm gói Mail 1–9',
+  BANNER_DESIGN: 'Gói gồm sẵn 1 – 10 banner theo cấp gói; vượt định mức mới tính thêm',
+  LOGO_DESIGN: 'Gói gồm sẵn 1 – 10 mẫu logo theo cấp gói; vượt định mức mới tính thêm',
+  SECTION_CUSTOM: 'Website Factory: đổi biến thể, thứ tự & thêm/bớt Section sẵn (từ ZERO 5 & HERO)',
+  DXL_QUOTA: 'ZERO 4–8 tặng 3–7 ĐXL; HERO 1–8 tặng 10–50 ĐXL hỗ trợ tinh chỉnh',
+  MARKETPLACE_IMPORT: 'Miễn phí lấy thông tin & ảnh sản phẩm từ Shopee, TikTok Shop, Lazada lên web',
+  FILE_DATA_IMPORT: 'Miễn phí hỗ trợ nhập liệu theo hạn mức gói từ Excel, Doc, PDF, Drive, Zalo',
+  OMNI_SYNC: (t) => (t?.paid_until ? `+500.000 ₫ ở gói dưới ${t.paid_until}, miễn phí từ ${t.paid_until}` : 'Đồng bộ đơn & tồn kho sàn TMĐT'),
+  SEO_ASSISTANT: 'Có từ ZERO 5 (Cơ bản), HERO 1–2 (Tiêu chuẩn), HERO 3–5 (Nâng cao), HERO 6–8 (Chuyên sâu)',
+  LEAD_CHATBOT: 'Tích hợp sẵn từ ZERO 8 & dòng HERO; gói thấp hơn tính phí cấu hình riêng',
+  QR_GAME: 'Khách chơi Mini Game nhận mã ưu đãi mua lại trên Web (có sẵn dòng HERO)',
+  BRAND_STORY: 'Dẫn dắt cảm xúc & tối ưu tỷ lệ chuyển đổi (có sẵn từ HERO 2)',
+  FREE_DOMAIN: 'ZERO 1–8 & HERO 1–5 tặng .biz.vn | .id.vn; gói HERO 6–8 tặng .com',
+  LIVE_TRAINING: 'Mọi gói có Video/Bài viết hướng dẫn; đào tạo trực tiếp 1-1 có sẵn từ HERO 3',
+  BCT_NOTIFY: 'Ưu đãi khách MBWS: +1.000.000 ₫/website (tặng kèm miễn phí cho gói từ 30 triệu)',
+  SOURCE_HANDOVER: 'Phí bàn giao source = phí gia hạn/năm × hệ số gói (#48 matbao.ws), miễn phí 1 lần cài hosting khác',
 };
 const FEATURE_CATS = [
   {
     id: 'commerce',
-    title: '🛒 Bán hàng & Nội dung',
-    desc: 'Sản phẩm, giỏ hàng, đặt hàng, bài viết blog',
-    codes: ['PRODUCT_CATALOG', 'CART', 'BLOG', 'FILTER', 'PAYMENT_ONLINE', 'BOOKING', 'LANDING']
+    title: '🛒 Bán hàng, Thanh toán & Đơn hàng',
+    desc: 'Sản phẩm, bộ lọc, giỏ hàng, COD/QR/VNPay/Stripe, vận chuyển, thông báo đơn, đặt lịch',
+    codes: ['PRODUCT_CATALOG', 'FILTER', 'CART', 'PAYMENT_COD', 'PAYMENT_ONLINE', 'PAYMENT_INTL', 'SHIPPING', 'ORDER_NOTIFY_ZALO', 'EMAIL_MONTHLY', 'BOOKING'],
   },
   {
-    id: 'contact',
-    title: '📞 Tương tác & Tiện ích',
-    desc: 'Hotline, Zalo, chat, liên hệ, bản đồ, SEO',
-    codes: ['PHONE_CALL', 'CHAT_ZALO', 'MESSENGER', 'CONTACT_FORM', 'MAP', 'SEARCH', 'SOCIAL', 'SEO', 'ANALYTICS']
+    id: 'design_factory',
+    title: '🎨 Giao diện, Thiết kế & Lắp ghép (Website Factory)',
+    desc: 'Responsive, sáng tạo Banner & Logo, lắp ghép Section thư viện, ĐXL, StoryBrand/AIDA, tốc độ & CDN',
+    codes: ['RESPONSIVE', 'BANNER_DESIGN', 'LOGO_DESIGN', 'SECTION_CUSTOM', 'DXL_QUOTA', 'BRAND_STORY', 'LANDING', 'PAGE_SPEED', 'CACHE_CDN'],
   },
   {
-    id: 'advanced',
-    title: '⚡ Nâng cao & Mở rộng',
-    desc: 'Đa ngôn ngữ, thành viên, vận chuyển, AI, tích hợp',
-    codes: ['MULTILANG', 'MEMBER_LOGIN', 'LOYALTY', 'TRACKING', 'SHIPPING', 'AI_ASSISTANT', 'OMNI_SYNC', 'OMNI_CONTENT', 'INTERNATIONAL', 'ERP_INTEGRATION', 'DATA_MIGRATION']
-  }
+    id: 'contact_seo',
+    title: '📞 Tương tác, Chat, SEO & Tăng trưởng',
+    desc: 'Hotline, Zalo, Messenger, Chatbot, Form Google Sheet, Tin tức, Chuẩn SEO, Trợ lý SEO, Mini Game',
+    codes: ['PHONE_CALL', 'CHAT_ZALO', 'MESSENGER', 'CONTACT_FORM', 'LEAD_CHATBOT', 'MAP', 'SEARCH', 'BLOG', 'SOCIAL', 'SEO', 'GSC_INDEX', 'SEO_ASSISTANT', 'ANALYTICS', 'QR_GAME'],
+  },
+  {
+    id: 'data_omni_ai',
+    title: '🔄 Nhập liệu, Đa kênh Omni, Thành viên & AI',
+    desc: 'Nhập từ Shopee/TikTok/Lazada/Excel/Web cũ, Omni, đa ngôn ngữ, Loyalty, Tracking, Trợ lý AI, ERP/CRM',
+    codes: ['FILE_DATA_IMPORT', 'MARKETPLACE_IMPORT', 'DATA_MIGRATION', 'OMNI_SYNC', 'OMNI_CONTENT', 'MULTILANG', 'MEMBER_LOGIN', 'LOYALTY', 'TRACKING', 'AI_ASSISTANT', 'INTERNATIONAL', 'ERP_INTEGRATION'],
+  },
+  {
+    id: 'infra_legal',
+    title: '🛡️ Hạ tầng, Bảo mật, Pháp lý BCT & Bàn giao',
+    desc: 'SSL HTTPS & Backup 7 ngày/lần, tên miền tặng kèm, khai báo Bộ Công Thương, đào tạo 1-1, bàn giao source',
+    codes: ['SSL_BACKUP', 'FREE_DOMAIN', 'BCT_NOTIFY', 'LIVE_TRAINING', 'SOURCE_HANDOVER'],
+  },
 ];
 // Thứ tự gói theo giá (cùng giá thì ZERO trước HERO, giữ thứ tự trên matbao.ws)
 function packageOrder() {
@@ -281,7 +340,7 @@ function fitCardHtml(P, pkg, reqBy, covOf, blocked) {
     </div>
     <div class="fit-grid">
       <div class="fit-box"><div class="fit-label">1. Giao diện UX-UI</div>
-        <select data-qlevel ${edit ? '' : 'disabled'}>${mLevel ? '' : '<option selected disabled>Dựng sẵn (ZERO)</option>'}${[1, 2, 3, 4, 5, 6, 7, 8].map((m) => `<option value="${m}" ${m === mLevel ? 'selected' : ''}>M${m} – ${LEVEL_NAME[m]}</option>`).join('')}</select></div>
+        <select data-qlevel ${edit ? '' : 'disabled'}><option value="0" ${!mLevel ? 'selected' : ''}>Dựng sẵn (ZERO)</option>${[1, 2, 3, 4, 5, 6, 7, 8].map((m) => `<option value="${m}" ${m === mLevel ? 'selected' : ''}>M${m} – ${LEVEL_NAME[m]}</option>`).join('')}</select></div>
       <div class="fit-box"><div class="fit-label">2. Bố cục (Sitemap)</div>
         <select data-qsitemap ${edit ? '' : 'disabled'} title="Số mẫu trang tối đa của mỗi cấp bố cục">${sLevel ? '' : '<option selected disabled>— chọn —</option>'}${sLevels.map((s) => `<option value="${s}" ${s === sLevel ? 'selected' : ''}>S${s} – ${LEVEL_NAME[s]}</option>`).join('')}</select>${over('PAGES')}</div>
       ${numBox(3, 'Hosting lưu trữ', 'HOSTING_STORAGE', 'GB', '0.5')}
@@ -290,7 +349,213 @@ function fitCardHtml(P, pkg, reqBy, covOf, blocked) {
       <div class="fit-box"><div class="fit-label">6. Tính năng</div>
         <button class="fit-feat" data-act="gotoFeats">${nFeat} tính năng ▾</button></div>
     </div>
-    ${why.length ? `<div class="fit-why"><b>💡 Vì sao đề xuất gói này</b>${dom ? `Qua phân tích ${esc(domainLabel(dom))}${S.quick?.mbws ? ' (theo matbao.ws)' : ''}` : 'Theo yêu cầu đã chọn'}: ${why.join(', ')}. Đây là kết quả sơ bộ, trao đổi thêm với khách để chốt gói.</div>` : ''}
+    ${why.length ? `<div class="fit-why"><b>💡 Vì sao đề xuất gói này</b>${dom ? `Qua phân tích ${esc(domainLabel(dom))}${S.quick?.mbws ? ' (theo matbao.ws)' : ''}` : P.files?.length ? `Theo file yêu cầu "${esc(P.files[0].filename)}"` : 'Theo yêu cầu đã chọn'}: ${why.join(', ')}. Đây là kết quả sơ bộ, trao đổi thêm với khách để chốt gói.</div>` : ''}
+  </div>`;
+}
+
+const TIER_BADGE = {
+  low: ['Cơ bản', 'ok'],
+  medium: ['Tùy chỉnh vừa', ''],
+  high: ['Nghiệp vụ / Tích hợp sâu', 'accent'],
+  very_high: ['Đặc thù hệ thống', 'err'],
+};
+
+function fileDeepScanHtml(P, f, a) {
+  const cx = a?.complexity;
+  const ds = a?.deep_scan;
+  if (!cx || !ds) {
+    return can('requirement.edit')
+      ? `<div class="small muted" style="margin-top:6px">File này tải lên ở phiên bản trước — bấm <button type="button" class="link small" data-act="rescanReqFile" data-id="${f.id}">🔄 Quét chi tiết & phân tích độ phức tạp</button> để xem bóc tách sâu từng dòng.</div>`
+      : '';
+  }
+  const st = ds.doc_stats || {};
+  const rec = ds.recommendations || {};
+  const arch = ds.architecture || {};
+  const eff = ds.custom_effort || {};
+  const lvChipCls = cx.enterprise ? 'err' : cx.level >= 6 ? 'warn' : cx.level >= 4 ? 'accent' : 'ok';
+  const lineByTitle = new Map((P.lines || []).map((l) => [String(l.title || '').toLowerCase(), l]));
+  const pendingManualConfirm = (ds.custom_items || []).filter((c) => {
+    if (!c.wbs_hint) return false;
+    const ln = lineByTitle.get(c.wbs_hint.title.toLowerCase());
+    return !ln || /^F\d+_/.test(ln.code || '');
+  });
+  const isActiveCxFile = P.project.pricing?.complexity?.source === 'file' && Number(P.project.pricing?.complexity?.file_id) === Number(f.id);
+  const canOverride = isActiveCxFile && can('requirement.decide');
+  const fileRubric = Object.fromEntries((S.meta?.file_measure_rubric || []).map((r) => [r.key, r]));
+  const isOpen = S.openFileScans.has(Number(f.id));
+  const rateMap = S.meta?.rate_card?.data || { BE: 200000, FE: 200000, DESIGN: 200000, PM: 200000, QA: 150000, DATA: 150000 };
+  const marginPct = Number(S.meta?.policy?.data?.target_margin_pct ?? 30);
+  const approxModulePrice = (h) => {
+    if (!h) return 0;
+    const rate = Number(rateMap[h.role] || 200000);
+    const cost = Number(h.qty || 1) * Number(h.m || 10) * rate;
+    return Math.round(cost / Math.max(0.1, 1 - marginPct / 100) / 100000) * 100000;
+  };
+  const deferredSecs = arch.deferred_sections || cx.deferred_sections || [];
+
+  const kindTag = (it) => {
+    if (it.deferred_phase2) return chip('⏸ Giai đoạn 2 (Đã tách riêng)', '');
+    if (it.status === 'excluded') return chip('✕ Khách bỏ / Không gồm', '');
+    if (it.kind === 'catalog') {
+      return (it.matched_features || []).filter((m) => m.wanted).map((m) => chip(`✓ ${m.title}${m.quantity != null ? ' (' + num(m.quantity, 1) + ')' : ''}`, 'ok')).join(' ');
+    }
+    if (it.kind === 'sitemap_page') return chip('🗺️ Trang Sitemap', 'ok');
+    if (it.kind === 'non_functional') return chip('🛡️ Hạ tầng / Bảo mật', 'warn');
+    if (it.grouped_module) return chip(`⚙️ Gộp vào: ${it.grouped_module}`, 'accent');
+    return chip('⚙️ Đặc thù ngoài gói', 'accent');
+  };
+
+  return `
+    <div class="file-cx-bar">
+      <div class="file-cx-badges">
+        <span class="chip ${lvChipCls}"><b>📊 Độ phức tạp: M${cx.level} – ${esc(cx.name)}</b> (${cx.score}/${cx.max} điểm)${cx.enterprise ? ' · Enterprise' : ''}</span>
+        ${rec.design_level && rec.design_level !== cx.level ? `<span class="chip ok" title="Đã chống tính trùng giữa giá gói nền và giờ lập trình phân hệ riêng">🎯 Mức giao diện nền áp dụng: <b>M${rec.design_level}</b></span>` : ''}
+        <span class="chip">🗺️ Bố cục: <b>S${rec.sitemap_level || 2}</b> (~${num(rec.estimated_pages || 6, 0)} mẫu trang)</span>
+        <span class="chip" title="${esc(rec.storage_how || '')}">💾 Lưu trữ: <b>~${num(rec.estimated_storage_gb || 1, 1)} GB</b></span>
+        ${st.filtered_legal ? `<span class="chip ok">🛡️ Đã lọc điều khoản hợp đồng chung</span>` : ''}
+        ${deferredSecs.length ? `<span class="chip warn">⏸ Đã tách Giai đoạn 2 (${esc(deferredSecs.join(', '))})</span>` : ''}
+        <span class="small muted">${st.section_count || 1} phân hệ · <b>${st.item_count || 0}</b> dòng (${st.catalog_item_count || 0} thuộc gói chuẩn · <b>${st.custom_item_count || 0}</b> phân hệ viết riêng${st.risk_count ? ` · <b style="color:var(--err)">${st.risk_count} cảnh báo</b>` : ''})</span>
+      </div>
+      ${(ds.custom_items || []).length > 0 ? `<div class="file-cx-wbs small">
+        <div style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <span>⚙️ <b>${ds.custom_items.length} phân hệ lập trình riêng ngoài gói</b> (~${num(eff.hours_pert, 1)} giờ PERT) — <i>đã tự động cộng vào giá báo, tick/bỏ tick để điều chỉnh phạm vi:</i></span>
+          ${can('estimate.edit') && pendingManualConfirm.length
+            ? `<button type="button" class="secondary small" data-act="addCustomWbs" data-id="${f.id}">✓ Chốt sang dự toán WBS kỹ thuật</button>`
+            : ''}
+        </div>
+        <div style="width:100%;display:flex;flex-direction:column;gap:4px;margin-top:4px">
+          ${ds.custom_items.map((cm) => {
+            const ln = cm.wbs_hint ? lineByTitle.get(cm.wbs_hint.title.toLowerCase()) : null;
+            const checked = ln ? !!ln.include : true;
+            const estVnd = approxModulePrice(cm.wbs_hint);
+            const [tLbl, tCls] = TIER_BADGE[cm.tier] || ['Tùy chỉnh vừa', ''];
+            return `<label class="row" style="justify-content:space-between;gap:8px;padding:4px 8px;border-radius:6px;background:var(--panel);border:1px solid var(--line);cursor:pointer">
+              <span style="display:flex;align-items:center;gap:6px;flex:1">
+                ${ln ? `<input type="checkbox" data-fileline="${ln.id}" ${checked ? 'checked' : ''} ${can('requirement.edit') ? '' : 'disabled'}>` : ''}
+                <b>${esc(cm.title)}</b> ${chip(cm.tier_label || tLbl, tCls)}
+                ${cm.reason ? `<span class="muted">— ${esc(cm.reason)}</span>` : ''}
+              </span>
+              <span style="white-space:nowrap;font-variant-numeric:tabular-nums">
+                <span class="muted">${cm.wbs_hint ? `${cm.wbs_hint.m}h ${cm.wbs_hint.role}` : ''}</span>
+                ${estVnd ? ` · <b style="color:${checked ? 'var(--accent)' : 'var(--muted)'}">${checked ? '+' : ''}${money(estVnd)}</b>` : ''}
+              </span>
+            </label>`;
+          }).join('')}
+        </div>
+      </div>` : ''}
+    </div>
+
+    <details class="file-deep-details" data-filescan="${f.id}" ${isOpen ? 'open' : ''}>
+      <summary>🔎 Xem báo cáo quét chi tiết từng hạng mục &amp; bảng phân tích độ phức tạp (${st.item_count || 0} dòng${st.risk_count ? ` · ${st.risk_count} cảnh báo rủi ro` : ''})</summary>
+      <div class="file-deep-body">
+        <div class="file-arch-grid small">
+          <div><span class="muted">Mẫu trang phát hiện (${(arch.detected_pages || []).length}):</span> ${(arch.detected_pages || []).map((pg) => `<span class="arch-pill">${esc(pg)}</span>`).join(' ')}</div>
+          <div><span class="muted">Nhóm vai trò người dùng (${(arch.detected_roles || []).length}):</span> ${(arch.detected_roles || []).map((rl) => `<span class="arch-pill role">${esc(rl)}</span>`).join(' ')}</div>
+          ${(arch.integrations_list || []).length ? `<div><span class="muted">Hệ thống / Cổng kết nối nêu tên:</span> ${arch.integrations_list.map((ig) => `<span class="arch-pill int">${esc(ig)}</span>`).join(' ')}</div>` : ''}
+        </div>
+
+        ${(ds.risks || []).length ? `<div class="file-risks">
+          <div class="small" style="font-weight:700;margin-bottom:4px">⚠️ Cảnh báo độ phức tạp &amp; Điểm cần chốt phạm vi (${ds.risks.length})</div>
+          ${ds.risks.map((rk) => `<div class="file-risk-item ${rk.severity === 'high' ? 'high' : 'med'}">
+            <div><b>${rk.severity === 'high' ? '🔴' : '🟠'} ${esc(rk.title)}</b></div>
+            ${rk.evidence ? `<div class="small muted">Trích trong file: “${esc(rk.evidence)}”</div>` : ''}
+            <div class="small">👉 <b>Khuyến nghị:</b> ${esc(rk.mitigation)}</div>
+          </div>`).join('')}
+        </div>` : ''}
+
+        <div class="small" style="font-weight:700;margin:8px 0 4px">📐 Chấm điểm độ phức tạp tài liệu theo 6 tiêu chí (${cx.score}/${cx.max} điểm → M${cx.level} – ${esc(cx.name)})</div>
+        <div class="tablewrap">
+          <table class="rubric small">
+            <thead><tr><th>Tiêu chí đánh giá</th><th>Phát hiện trong file</th><th>Mức độ phức tạp</th><th class="n">Điểm</th></tr></thead>
+            <tbody>
+              ${(cx.rows || []).map((x) => `<tr>
+                <td><b>${esc(x.title)}</b><div class="muted" style="font-size:11px">${esc(x.how)}</div></td>
+                <td>${esc(x.value)}</td>
+                <td>${canOverride && fileRubric[x.key]
+                  ? `<select data-measure="${x.key}">${fileRubric[x.key].bands.map((b, i) => `<option value="${i}" ${i === x.band ? 'selected' : ''}>${esc(b.label)}${i === x.auto_band ? ' · tự động' : ''}</option>`).join('')}</select>`
+                  : esc(x.label)}${x.overridden ? ` ${chip('✎ sale chỉnh', 'warn')}` : ''}</td>
+                <td class="n"><b>${x.pts}</b></td>
+              </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+
+        ${(ds.scanned_items || []).length ? `
+          <div class="small" style="font-weight:700;margin:10px 0 4px">📋 Bảng bóc tách chi tiết từng dòng yêu cầu trong tài liệu (${ds.scanned_items.length} mục)</div>
+          <div class="tablewrap" style="max-height:340px;overflow:auto">
+            <table class="small file-scan-table">
+              <thead><tr><th>#</th><th>Phân hệ / Bảng</th><th>Nội dung hạng mục trong file</th><th>Phân loại &amp; Ánh xạ gói</th><th>Độ phức tạp</th></tr></thead>
+              <tbody>
+                ${ds.scanned_items.map((it) => {
+                  const [tLbl, tCls] = TIER_BADGE[it.tier] || ['Cơ bản', ''];
+                  const wbsNote = it.wbs_hint ? `<div class="muted" style="font-size:11px;margin-top:2px">Định mức gợi ý: ${it.wbs_hint.role} · O:${it.wbs_hint.o}/M:${it.wbs_hint.m}/P:${it.wbs_hint.p}h</div>` : '';
+                  return `<tr class="${it.status === 'excluded' ? 'row-excluded' : it.kind === 'custom' ? 'row-custom' : ''}">
+                    <td class="muted">${it.index}</td>
+                    <td class="muted">${esc(it.section)}</td>
+                    <td><b>${esc(it.title)}</b>${it.detail ? `<div class="muted" style="font-size:11.5px">${esc(it.detail)}</div>` : ''}</td>
+                    <td>${kindTag(it)}</td>
+                    <td title="${esc(it.reason || '')}">${chip(it.tier_label || tLbl, tCls)}${wbsNote}</td>
+                  </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>` : ''}
+      </div>
+    </details>`;
+}
+
+function reqFilesBoxHtml(P, mode = 'quick') {
+  const files = P.files || [];
+  const hasIncluded = P.requirements.some((x) => x.decision === 'include');
+  const edit = can('requirement.edit');
+  const fmtSize = (b) => (b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round((b || 0) / 1024)) + ' KB');
+  const fb = S.uploadStatus && S.uploadStatus.pid === P.project.id ? S.uploadStatus : null;
+  return `
+  <div class="req-files-sec" style="margin-top:12px">
+    <div class="upload-box ${S.uploadingFile ? 'uploading' : ''}" data-dropzone="${mode}">
+      <div class="upload-row">
+        <div>
+          <div class="upload-title">📎 File tính năng theo yêu cầu của khách</div>
+          <div class="small muted">Kéo thả hoặc bấm chọn file .docx, .doc, .xlsx, .xls, .csv, .pdf, .pptx, .txt — tự động quét chi tiết từng phân hệ, chấm điểm độ phức tạp &amp; tính ra giá</div>
+        </div>
+        <div class="row" style="gap:6px">
+          <button type="button" class="primary small" data-act="pickReqFile" data-mode="${mode}" ${edit && !S.uploadingFile ? '' : 'disabled'}>${S.uploadingFile ? '⏳ Đang đọc & phân tích file…' : '📄 Tải file & Quét phân tích'}</button>
+          ${mode === 'profile' ? `<button type="button" class="secondary small" data-act="pickReqFile" data-mode="suggest" ${edit && !S.uploadingFile ? '' : 'disabled'}>Đọc → Xem phân tích trước</button>` : ''}
+        </div>
+      </div>
+      ${fb ? `<div class="upload-feedback ${fb.err ? 'err' : 'info'}">${esc(fb.msg)}</div>` : ''}
+      ${hasIncluded ? `<label class="small muted upload-opt"><input type="checkbox" id="reqFileReplace_${mode}"> Chỉ tính đúng các tính năng trong file mới (bỏ tính năng đã chọn trước đó mà file không nêu)</label>` : ''}
+    </div>
+    ${files.length ? `<div class="file-list">${files.map((f) => {
+      const a = f.analysis || {};
+      const wanted = (a.items || []).filter((x) => x.wanted);
+      const excluded = (a.items || []).filter((x) => !x.wanted);
+      const unmapped = a.unmapped || [];
+      const refCandidates = (a.meta?.ref_urls || []).filter((u) => !P.refs.some((r) => r.url.toLowerCase().includes(u.toLowerCase())));
+      return `<div class="file-card">
+        <div class="file-head">
+          <div>
+            📄 <a href="/storage/files/${P.project.id}/${f.id}" download><b>${esc(f.filename)}</b></a>
+            <span class="small muted">(${fmtSize(f.size)}${a.pages ? ` · ${a.pages} trang PDF` : ''} · ${esc(a.engine || 'từ khóa & bảng')})</span>
+          </div>
+          <div class="row" style="gap:8px;align-items:center">
+            ${edit ? `<button type="button" class="link small" data-act="rescanReqFile" data-id="${f.id}" title="Quét chi tiết lại nội dung & phân tích độ phức tạp file này">🔄 Quét phân tích lại</button>` : ''}
+            ${edit ? `<button type="button" class="link small" data-act="delReqFile" data-id="${f.id}" title="Xóa file đính kèm này">✕ Xóa</button>` : ''}
+          </div>
+        </div>
+        ${a.warning ? `<div class="small" style="margin-top:4px">${chip(a.warning, 'warn')}</div>` : ''}
+        ${fileDeepScanHtml(P, f, a)}
+        ${wanted.length ? `<div class="small" style="margin-top:6px"><span class="muted">Tính năng chuẩn đưa vào tính giá (${wanted.length}):</span> ${wanted.map((it) => chip(`✓ ${it.title}${it.quantity != null ? ' (' + num(it.quantity, 1) + ')' : ''}`, 'ok')).join(' ')}</div>`
+          : `<div class="small" style="margin-top:6px">${chip('Chưa khớp tính năng chuẩn nào trong danh mục — kiểm tra bảng quét chi tiết hoặc tick chọn thêm bên dưới', 'warn')}</div>`}
+        ${excluded.length ? `<div class="small" style="margin-top:4px"><span class="muted">Khách ghi không làm (${excluded.length}):</span> ${excluded.map((it) => chip(`✕ ${it.title}`, '')).join(' ')}</div>` : ''}
+        ${unmapped.length ? `<div class="file-unmapped small">
+          <b>⚠️ ${unmapped.length} hạng mục đặc thù ngoài danh mục gói chuẩn</b>
+          <span class="muted">(đã đưa vào Câu hỏi làm rõ &amp; phân loại độ phức tạp; có thể chuyển sang <a href="#/p/${P.project.id}/wbs">Bóc tách công việc</a>):</span>
+          <ul>${unmapped.map((u) => `<li><b>${esc(u.title)}</b>${u.tier_label ? ` ${chip(u.tier_label, TIER_BADGE[u.tier]?.[1] || '')}` : ''}</li>`).join('')}</ul>
+        </div>` : ''}
+        ${refCandidates.length && can('project.edit') ? `<div class="small" style="margin-top:4px">🌐 Web tham khảo nêu trong file: ${refCandidates.map((u) => `<button type="button" class="link small" data-act="addDetectedRef" data-url="${esc(u)}">+ Thêm &amp; quét ${esc(u)}</button>`).join(' · ')}</div>` : ''}
+      </div>`;
+    }).join('')}</div>` : ''}
   </div>`;
 }
 
@@ -307,6 +572,16 @@ function renderQuick() {
   const pkg = pkgAll.find((x) => x.code === pkgCode);
   const fatal = (r.checks || []).filter((c) => c.level === 'error');
   const questions = P.questions.filter((q) => q.status === 'open' && q.blocking && included.some((x) => x.id === q.requirement_id));
+  const normQ = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase();
+  const qNorm = normQ(S.featQuery).trim();
+  const matchFeat = (code) => {
+    if (!qNorm) return true;
+    const f = cat.features.find((x) => x.code === code);
+    if (!f) return false;
+    const n = FEATURE_NOTE[code];
+    const note = typeof n === 'function' ? n(S.meta.feature_tiers?.[code]) : (n || '');
+    return normQ(`${f.code} ${f.title} ${note}`).includes(qNorm);
+  };
   const feat = (code) => {
     const f = cat.features.find((x) => x.code === code); if (!f) return '';
     const rq = reqBy[code]; const on = rq?.decision === 'include'; const c = covOf(rq);
@@ -314,34 +589,42 @@ function renderQuick() {
     const Q = S.quick; const mg = Q?.marginal?.[code];
     const inBase = Q?.baseline && code in (Q.baseline.features || {});
     let bill = '';
-    if (mg) {
+    if (on && c && c.status !== 'included') {
+      bill = chip(c.status === 'paid_addon' || c.status === 'capacity' ? '+ mua thêm' : '+ ngoài gói', 'accent');
+    } else if (mg) {
       if (!on) {
         bill = mg.delta > 0
-          ? `<span class="chip accent" title="${mg.package && mg.package !== Q.current.package ? 'Cần lên gói ' + esc(mg.package) : 'Tính thêm ngoài gói'}">+${money(mg.delta)}</span>`
+          ? `<span class="chip accent" title="${mg.package && mg.package !== Q.current.package ? 'Cần gói ' + esc(mg.package) + ' hoặc cộng thêm' : 'Cộng thêm vào báo giá'}">+${money(mg.delta)}</span>`
           : '<span class="chip" style="background:#f1f5f9;color:#475569">Gói có sẵn (0 ₫)</span>';
       } else if (Q.baseline && !inBase) {
         const t = S.meta.feature_tiers?.[code];
         bill = chip('Phát sinh' + (t && !t.all ? ' · ' + t.code : ''), 'accent');
       } else {
-        bill = '<span class="chip ok small">✓ Đã bật (Miễn phí)</span>';
+        bill = '<span class="chip ok small">✓ Đã gồm trong gói</span>';
       }
-    } else if (on && c && c.status !== 'included') {
-      bill = chip('+ tính thêm', 'accent');
     } else if (on) {
       bill = '<span class="chip ok small">✓ Đang chọn</span>';
     }
     const n = FEATURE_NOTE[code]; const note = typeof n === 'function' ? n(S.meta.feature_tiers?.[code]) : n;
+    const covHint = on && c?.note && c.note !== 'Có trong gói' ? `<div class="small feat-cov ${c.status === 'included' ? 'ok-txt' : 'warn-txt'}">${esc(c.note)}</div>` : '';
+    const qtyBox = on && INLINE_QTY_FEATURES.has(code)
+      ? `<div class="feat-qty-row" onclick="if(event.target.tagName!=='INPUT')event.preventDefault();event.stopPropagation()"><span>SL:</span><input type="number" min="1" step="1" data-fqty="${code}" value="${esc(rq?.quantity ?? f.default_qty ?? 1)}" ${can('requirement.decide') ? '' : 'disabled'}><span>${esc(f.unit || '')}</span></div>`
+      : '';
     return `
       <label class="feat-item ${on ? 'on' : ''}">
         <input type="checkbox" data-qfeat="${code}" ${on ? 'checked' : ''} ${can('requirement.decide') ? '' : 'disabled'}>
         <div class="feat-info">
           <div class="feat-name">${esc(f.title)}</div>
           ${note ? `<div class="small muted feat-note">${esc(note)}</div>` : ''}
+          ${covHint}
+          ${qtyBox}
           <div class="feat-tags">${seen} ${bill}</div>
         </div>
       </label>`;
   };
   const renderCat = (c) => {
+    const visible = c.codes.filter(matchFeat);
+    if (!visible.length) return '';
     const onCount = c.codes.filter((cd) => reqBy[cd]?.decision === 'include').length;
     return `
       <div class="feat-cat">
@@ -349,11 +632,13 @@ function renderQuick() {
           <div><span class="feat-cat-title">${c.title}</span> <span class="feat-cat-desc">${c.desc}</span></div>
           <div><span class="chip ${onCount > 0 ? 'ok' : ''}">${onCount}/${c.codes.length} đang chọn</span></div>
         </div>
-        <div class="feat-grid">${c.codes.map(feat).join('')}</div>
+        <div class="feat-grid">${visible.map(feat).join('')}</div>
       </div>`;
   };
   const curRank = pkgCode ? packageOrder().findIndex((x) => x.p.code === pkgCode) : -1;
   const tierCard = (g) => {
+    const visible = g.codes.filter(matchFeat);
+    if (!visible.length) return '';
     const t = g.tier;
     const title = g.key === 'ALL' ? 'Có sẵn trong mọi gói' : g.key === 'NONE' ? 'Không có trong gói nào' : `${esc(t.code)} · ${esc(t.name)}`;
     const sub = g.key === 'ALL' ? 'Gói ZERO / HERO nào cũng có' : g.key === 'NONE' ? 'Tính thêm theo giờ công' : `Cần tối thiểu gói ${esc(t.code)} — từ ${trieu(t.price)}`;
@@ -365,7 +650,7 @@ function renderQuick() {
     else state = chip(nOn ? '+ tính thêm hoặc nâng gói' : 'chọn → cần nâng gói', nOn ? 'accent' : '');
     return `<div class="tier ${g.key !== 'ALL' && g.key !== 'NONE' && curRank >= 0 && g.rank > curRank ? 'above' : ''}">
       <div class="tier-head"><div><b>${title}</b><div class="small muted">${sub}</div></div><div>${state}</div></div>
-      <div class="feat-grid" style="margin-top:6px">${g.codes.map(feat).join('')}</div></div>`;
+      <div class="feat-grid" style="margin-top:6px">${visible.map(feat).join('')}</div></div>`;
   };
   $app.innerHTML = `
   <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">
@@ -390,19 +675,25 @@ function renderQuick() {
       </div>
       <div style="margin-top:10px">
         <div class="small muted" style="font-weight:600;margin-bottom:4px">Website tham khảo:</div>
-        ${[...new Map(P.refs.map((x) => [x.url, x])).values()].map((x) => { const ru = runOf(x.url); return `<div class="row" style="gap:8px;margin:4px 0;align-items:center"><a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer"><b>${esc(x.url)}</b></a> ${!ru ? `<button class="link" data-act="surveyAll">Quét web này</button>` : ru.status === 'done' ? chip('✓ Đã quét xong', 'ok') + ` <button class="link small" data-act="rescan" data-id="${x.id}">Quét lại</button>` : /^Chờ bộ quét Việt Nam/.test(ru.error || '') && ru.status === 'queued' ? `<span title="${esc(ru.error)}">${chip('Chờ bộ quét Việt Nam (chống chặn IP)', 'warn')}</span>`
-          : ru.status === 'failed' ? `<span title="${esc(ru.error || '')}">${chip('quét lỗi: ' + (ru.error || '').slice(0, 140), 'err')}</span> <button class="link small" data-act="rescan" data-id="${x.id}">Quét lại</button>` : chip('⏳ Đang quét… (1–4 phút)', 'warn')}</div>`; }).join('')}
+        ${[...new Map(P.refs.map((x) => [x.url, x])).values()].map((x) => {
+    const ru = runOf(x.url); return `<div class="row" style="gap:8px;margin:4px 0;align-items:center"><a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer"><b>${esc(x.url)}</b></a> ${!ru ? `<button class="link" data-act="surveyAll">Quét web này</button>` : ru.status === 'done' ? chip('✓ Đã quét xong', 'ok') + ` <button class="link small" data-act="rescan" data-id="${x.id}">Quét lại</button>` : /^Chờ bộ quét Việt Nam/.test(ru.error || '') && ru.status === 'queued' ? `<span title="${esc(ru.error)}">${chip('Chờ bộ quét Việt Nam (chống chặn IP)', 'warn')}</span>`
+      : ru.status === 'failed' ? `<span title="${esc(ru.error || '')}">${chip('quét lỗi: ' + (ru.error || '').slice(0, 140), 'err')}</span> <button class="link small" data-act="rescan" data-id="${x.id}">Quét lại</button>` : chip('⏳ Đang quét… (1–4 phút)', 'warn')}</div>`;
+  }).join('')}
         <div class="row" style="margin-top:6px"><input id="newRef" placeholder="Thêm tên miền web mẫu khác, ví dụ: abc.vn" style="flex:1"><button data-act="addRef">Thêm & quét</button></div>
         ${scannerHtml()}${deepHtml(P)}
       </div>
       ${measureTableHtml(S.quick)}
-      <label class="f" style="margin-top:10px">Yêu cầu thêm từ khách?<textarea id="qBrief" placeholder="Ví dụ: Cần 7 trang, khoảng 50 sản phẩm, có giỏ hàng, chat Zalo, đa ngôn ngữ...">${esc(p.brief || '')}</textarea></label>
+      ${reqFilesBoxHtml(P, 'quick')}
+      <label class="f" style="margin-top:10px">Hoặc nhập nhanh mô tả yêu cầu thêm từ khách<textarea id="qBrief" placeholder="Ví dụ: Cần 7 trang, khoảng 50 sản phẩm, có giỏ hàng, chat Zalo, đa ngôn ngữ...">${esc(p.brief || '')}</textarea></label>
       <p style="margin:6px 0 0"><button data-act="applyBrief">🔍 Đọc mô tả → Tự chọn tính năng</button></p>
     </div>
     <div class="panel" id="qFeats">
-      <div class="row" style="justify-content:space-between;align-items:center">
-        <h3 style="margin:0">${S.quick?.baseline ? '2. Chọn tính năng' : '2. Tính năng cần làm'}</h3>
-        <button class="link small" data-act="toggleFeatView">${S.featView === 'tier' ? '📁 Đổi sang xem theo nhóm chức năng' : '📦 Đổi sang xem theo cấp gói'}</button>
+      <div class="row" style="justify-content:space-between;align-items:center;gap:8px">
+        <h3 style="margin:0">${S.quick?.baseline ? '2. Chọn tính năng & tiêu chí (matbao.ws)' : '2. Hạng mục tính năng & tiêu chí (matbao.ws)'}</h3>
+        <div class="row" style="gap:8px;align-items:center">
+          <input id="featSearch" type="search" placeholder="🔍 Lọc nhanh tiêu chí (vd: banner, BCT, source, AI, Zalo...)" value="${esc(S.featQuery || '')}" style="min-width:240px;padding:5px 10px;font-size:12.5px">
+          <button class="link small" data-act="toggleFeatView">${S.featView === 'tier' ? '📁 Xem theo nhóm chức năng' : '📦 Xem theo cấp gói'}</button>
+        </div>
       </div>
       ${S.quick?.baseline ? `<p class="small muted" style="margin:4px 0 8px">Hệ thống đã nhận diện sẵn <b>${S.quick.baseline.count} tính năng</b> trên ${esc(domainLabel(S.quick.baseline.domain))}. Bạn có thể tick chọn thêm hoặc bỏ bớt theo nhu cầu.</p>` : ''}
       ${running.length ? `<p class="checks"><span class="warn">⏳ Đang quét web mẫu — danh sách sẽ tự cập nhật.</span></p>` : ''}
@@ -512,33 +803,40 @@ function parseMoney(v) {
   return Number.isFinite(n) && n > 0 ? Math.round(n * unit) : null;
 }
 
-// Bảng đo lường web mẫu (công khai): tiêu chí, số đo, mức (sale chỉnh được), điểm → mức may đo
+// Bảng đo lường web mẫu hoặc phân tích độ phức tạp tài liệu yêu cầu (công khai): tiêu chí, số đo/phát hiện, mức (sale chỉnh được), điểm → mức may đo
 function measureTableHtml(Q) {
   const c = Q?.complexity;
   if (!c) return '';
   if (!c.rows) return `<p class="small muted" style="margin:8px 0 0">Web mẫu được đo theo cách cũ (M${esc(c.level)}). Bấm <b>Quét lại</b> để đo theo bảng tiêu chí mới, minh bạch hơn.</p>`;
-  const R = Object.fromEntries((S.meta.measure_rubric || []).map((r) => [r.key, r]));
+  const isFile = c.source === 'file';
+  const rubricSrc = isFile ? (S.meta.file_measure_rubric || []) : (S.meta.measure_rubric || []);
+  const R = Object.fromEntries(rubricSrc.map((r) => [r.key, r]));
   const edit = can('requirement.decide');
+  const autoSuffix = isFile ? ' · tự động' : ' · số đo';
   const row = (x) => `<tr><td><b>${esc(x.title)}</b><div class="small muted">${esc(x.how)}</div></td><td>${esc(x.value)}</td>
-    <td><select data-measure="${x.key}" ${edit ? '' : 'disabled'} title="Chỉnh khi số đo chưa chuẩn (vd. sitemap không đọc được)">${(R[x.key]?.bands || []).map((b, i) => `<option value="${i}" ${i === x.band ? 'selected' : ''}>${esc(b.label)}${i === x.auto_band ? ' · số đo' : ''}</option>`).join('')}</select>${x.overridden ? ` ${chip('✎ sale chỉnh', 'warn')}` : ''}</td>
+    <td><select data-measure="${x.key}" ${edit ? '' : 'disabled'} title="Chỉnh mức độ phức tạp khi cần hiệu chỉnh sát thực tế">${(R[x.key]?.bands || []).map((b, i) => `<option value="${i}" ${i === x.band ? 'selected' : ''}>${esc(b.label)}${i === x.auto_band ? autoSuffix : ''}</option>`).join('')}</select>${x.overridden ? ` ${chip('✎ sale chỉnh', 'warn')}` : ''}</td>
     <td class="n">${x.pts}</td></tr>`;
-  // mức M đang áp dụng lấy theo matbao.ws (nếu có) — bảng đo của công cụ chỉ để tham khảo / sale chỉnh
-  const mb = Q.mbws?.m && Q.design_level === Q.mbws.m ? Q.mbws : null;
-  const head = mb ? `📐 Giao diện: M${mb.m} · ${esc(LEVEL_NAME[mb.m])} <span class="chip ok small">theo matbao.ws</span>` : `📐 Độ phức tạp giao diện: M${c.level} · ${esc(c.name)}`;
-  return `<details class="measure"><summary style="padding:4px 0"><b>${head}</b> <span class="muted small">(${mb ? `bảng đo của công cụ: M${c.level}, ` : ''}${c.score}/${c.max} điểm · bấm xem chi tiết)</span>${c.enterprise ? ' · Enterprise' : ''}</summary>
-    <div class="tablewrap" style="margin-top:8px"><table class="rubric"><thead><tr><th>Tiêu chí</th><th>Đo được trên web mẫu</th><th>Mức</th><th class="n">Điểm</th></tr></thead><tbody>${c.rows.map(row).join('')}</tbody></table></div>
+  const mb = !isFile && Q.mbws?.m && Q.design_level === Q.mbws.m ? Q.mbws : null;
+  const head = isFile
+    ? `📐 Độ phức tạp theo file yêu cầu: M${c.level} · ${esc(c.name)}`
+    : mb ? `📐 Giao diện: M${mb.m} · ${esc(LEVEL_NAME[mb.m])} <span class="chip ok small">theo matbao.ws</span>` : `📐 Độ phức tạp giao diện: M${c.level} · ${esc(c.name)}`;
+  const colHeader = isFile ? 'Phát hiện trong tài liệu' : 'Đo được trên web mẫu';
+  const levelHint = isFile ? ' (theo phân tích file)' : ' (theo đo lường)';
+  return `<details class="measure"><summary style="padding:4px 0"><b>${head}</b> <span class="muted small">(${mb ? `bảng đo của công cụ: M${c.level}, ` : ''}${c.score}/${c.max} điểm · bấm xem & chỉnh tiêu chí)</span>${c.enterprise ? ' · Enterprise' : ''}</summary>
+    <div class="tablewrap" style="margin-top:8px"><table class="rubric"><thead><tr><th>Tiêu chí</th><th>${colHeader}</th><th>Mức</th><th class="n">Điểm</th></tr></thead><tbody>${c.rows.map(row).join('')}</tbody></table></div>
     <div class="row" style="margin-top:8px;gap:8px;align-items:center"><label class="small">Mức áp dụng
-      <select data-qlevel ${edit ? '' : 'disabled'} title="Nâng khi web mẫu đầu tư thiết kế hơn số đo">${[1, 2, 3, 4, 5, 6, 7, 8].map((m) => `<option value="${m}" ${m === (Q.design_level || c.level) ? 'selected' : ''}>M${m} – ${LEVEL_NAME[m]}${m === c.level ? ' (theo đo lường)' : ''}</option>`).join('')}</select></label>
-      ${Q.design_level && Q.design_level !== c.level ? (mb ? chip(`matbao.ws: M${mb.m}, bảng đo: M${c.level}`, 'ok') : chip(`sale chọn M${Q.design_level}, đo được M${c.level}`, 'warn')) : ''}</div>
-    <p class="small muted" style="margin:6px 0 0">Thang: ${esc(c.scale_text || '')}. Tính năng, số trang, số sản phẩm đã tính trong gói — không cộng lại vào điểm này.</p></details>`;
+      <select data-qlevel ${edit ? '' : 'disabled'} title="Chọn mức giao diện may đo áp dụng cho báo giá">${[1, 2, 3, 4, 5, 6, 7, 8].map((m) => `<option value="${m}" ${m === (Q.design_level || c.level) ? 'selected' : ''}>M${m} – ${LEVEL_NAME[m]}${m === c.level ? levelHint : ''}</option>`).join('')}</select></label>
+      ${Q.design_level && Q.design_level !== c.level ? (mb ? chip(`matbao.ws: M${mb.m}, bảng đo: M${c.level}`, 'ok') : chip(`đang áp dụng M${Q.design_level}, phân tích tự động M${c.level}`, 'warn')) : ''}</div>
+    <p class="small muted" style="margin:6px 0 0">Thang: ${esc(c.scale_text || '')}. ${isFile ? 'Các mục lập trình đặc thù ngoài gói có thể chuyển 1-click sang dự toán WBS bên dưới.' : 'Tính năng, số trang, số sản phẩm đã tính trong gói — không cộng lại vào điểm này.'}</p></details>`;
 }
 
-// Hai phương án cho khách chọn: Tiết kiệm (giao diện dựng sẵn ZERO) hoặc Theo web mẫu (may đo HERO)
+// Hai phương án cho khách chọn: Tiết kiệm (giao diện dựng sẵn ZERO) hoặc May đo riêng (HERO)
 function pricingOptionsHtml(Q, P, r) {
   const O = Q?.options; const c = Q?.complexity;
   if (!O) return '';
   const edit = can('requirement.decide');
   const isEco = O.mode === 'economy';
+  const isFileSrc = c?.source === 'file' && !P.refs?.length;
   return `
     <div class="opt-cards">
       <div class="opt-card ${isEco ? 'active' : ''}" data-act="designMode" data-mode="economy" ${edit ? '' : 'style="pointer-events:none"'}>
@@ -549,71 +847,53 @@ function pricingOptionsHtml(Q, P, r) {
         <div class="opt-title">Phương án Tiết kiệm</div>
         <div class="opt-price">${vnd(O.economy.price)}</div>
         <div class="opt-pkg">${esc(O.economy.package || 'Gói ZERO')} ${O.economy.package_name ? '– ' + esc(O.economy.package_name) : ''}</div>
-        <div class="opt-desc">Giao diện dựng sẵn chuẩn SEO, tối ưu tốc độ, phù hợp shop và doanh nghiệp vừa & nhỏ.</div>
+        <div class="opt-desc">Giao diện dựng sẵn chuẩn SEO, tối ưu tốc độ, đáp ứng danh mục tính năng chuẩn với chi phí thấp nhất.</div>
       </div>
       <div class="opt-card ${!isEco ? 'active' : ''}" data-act="designMode" data-mode="match" ${edit ? '' : 'style="pointer-events:none"'}>
         <div class="opt-top">
-          <span class="opt-badge hero">Thiết kế theo mẫu</span>
+          <span class="opt-badge hero">${isFileSrc ? 'May đo theo tài liệu' : 'Thiết kế theo mẫu'}</span>
           <span class="opt-radio">${!isEco ? '●' : '○'}</span>
         </div>
         <div class="opt-title">May đo giao diện riêng</div>
         <div class="opt-price">${vnd(O.match.price)}</div>
         <div class="opt-pkg">${esc(O.match.package || 'Gói HERO')} ${O.match.package_name ? '– ' + esc(O.match.package_name) : ''}</div>
-        <div class="opt-desc">May đo giao diện độc quyền (mức M${O.level}) theo nhận diện và bố cục của web mẫu.</div>
+        <div class="opt-desc">May đo giao diện độc quyền (mức M${O.level}) theo ${isFileSrc ? 'cấu trúc và độ phức tạp của tài liệu yêu cầu' : 'nhận diện và bố cục của web mẫu'}.</div>
       </div>
     </div>
     ${c?.enterprise && !isEco ? `<p class="checks" style="margin:8px 0 0"><span class="warn">⚠️ Quy mô vượt gói HERO 8 — matbao.ws xếp loại <b>Enterprise, báo giá riêng</b>. Giá trên là mức tối thiểu.</span></p>` : ''}`;
 }
 
 // ① Giá sơ bộ gói cơ sở đã chọn → ② Phát sinh theo tính năng/khối lượng chọn thêm → Tổng
-function priceStepsHtml(P, r, pkg, running) {
-  const Q = S.quick;
-  if (!Q?.baseline) {
-    if (running.length) return `<div class="step"><div class="small muted">① Đánh giá sơ bộ web mẫu</div><div style="font-size:18px;margin:6px 0">⏳ Đang quét ${esc(domainLabel(running[0].url))}…</div><div class="small muted">Giá sơ bộ hiện sau 1–4 phút.</div></div>`;
-    if (!P.requirements.some((x) => x.decision === 'include')) return '';
-    return `${pkg ? `<div class="small muted">Gói ${P.project.pricing.package_code ? 'đã chọn' : 'đề xuất (rẻ nhất phù hợp)'}</div><div style="font-size:16px"><b>${esc(pkg.code)}</b> – ${esc(pkg.name)}</div>` : ''}
-      <div class="big">${vnd(r.price_net)}</div><div class="small">Chưa VAT · Gồm VAT ${r.vat_pct}%: <b>${vnd(r.total_incl_vat)}</b></div>`;
-  }
-  const b = Q.baseline;
-  if (!b.count && !b.package) { // quét xong nhưng không nhận ra gì
-    const warn = `<div class="step"><div class="small muted">① Đánh giá sơ bộ web mẫu</div><p class="checks" style="margin:6px 0"><span class="warn">Không nhận ra tính năng nào trên ${esc(domainLabel(b.domain))} — web có thể chặn máy quét. Bấm <b>Quét lại</b> hoặc tick tính năng ở mục 2.</span></p></div>`;
-    if (!P.requirements.some((x) => x.decision === 'include')) return warn;
-    return `${warn}<div class="step total"><div class="small muted">Tổng báo giá${pkg ? ` · gói ${esc(pkg.code)}` : ''}</div><div class="big">${vnd(r.price_net)}</div><div class="small">Chưa VAT · Gồm VAT ${r.vat_pct}%: <b>${vnd(r.total_incl_vat)}</b></div></div>`;
-  }
-
-  const O = Q.options;
-  const isEco = O?.mode === 'economy';
-  const chosenBase = isEco ? O?.economy : (O?.match || b);
-  const basePrice = chosenBase?.price ?? b.price;
-  const basePkg = chosenBase?.package ?? b.package;
-
-  // Lọc bỏ thay đổi DESIGN_LEVEL vì đây là lựa chọn gói giữa Tiết kiệm và Theo web mẫu, không phải phát sinh thêm
-  const ch = (Q.changes || []).filter((c) => c.code !== 'DESIGN_LEVEL');
-  const tierOf = (code) => { const t = S.meta.feature_tiers?.[code]; return t && !t.all ? ` <span class="muted">· cần ${esc(t.code)}</span>` : !t ? ' <span class="muted">· ngoài gói</span>' : ''; };
-  const line = (c) => c.kind === 'added' ? `<li>+ ${esc(c.title)}${Number(c.to) > 1 ? ` (${num(c.to, 0)})` : ''}${tierOf(c.code)}</li>` : c.kind === 'removed' ? `<li>− Bỏ ${esc(c.title)}</li>` : `<li>${esc(c.title)}: ${num(c.from, 0)} → ${num(c.to, 0)}</li>`;
-
+function receiptBoxHtml(Q, P, r, pkg) {
   const vatAmount = Math.max(0, Number(r.total_incl_vat) - Number(r.price_net));
   return `
     ${pricingOptionsHtml(Q, P, r)}
     <div class="receipt-box">
       <table class="receipt-table">
         <tbody>
+          ${r.mode === 'package' && pkg ? `
           <tr>
-            <td>Giá niêm yết gói <b>${esc(pkg?.code || '')}</b></td>
+            <td>Giá niêm yết gói <b>${esc(pkg.code)}</b>${pkg.name ? ` <span class="muted small">(${esc(pkg.name)})</span>` : ''}</td>
             <td class="n"><b>${vnd(r.package_price)}</b></td>
-          </tr>
+          </tr>` : `
+          <tr>
+            <td>Chi phí thiết kế & xây dựng theo dự toán</td>
+            <td class="n"><b>${vnd(r.price_list)}</b></td>
+          </tr>`}
           ${(r.addons || []).map((a) => `
             <tr>
               <td>${esc(a.name.replace(/\s*\(.*\)$/, ''))} ×${a.qty}</td>
               <td class="n">+ ${vnd(a.amount)}</td>
             </tr>
           `).join('')}
-          ${Number(r.extras_sell) > 0 ? `
+          ${Number(r.extras_sell) > 0 ? (() => {
+            const extraTitles = (r.lines || []).filter((l) => l.billing === 'extra').map((l) => l.title.replace(/^\[[^\]]+\]\s*/, ''));
+            return `
             <tr>
-              <td>Tính thêm ngoài gói</td>
+              <td>Phát triển tính năng / phân hệ ngoài gói${extraTitles.length ? `<div class="small muted">${esc(extraTitles.slice(0, 4).join(' · '))}${extraTitles.length > 4 ? ` (+${extraTitles.length - 4} mục)` : ''}</div>` : ''}</td>
               <td class="n">+ ${vnd(r.extras_sell)}</td>
-            </tr>
-          ` : ''}
+            </tr>`;
+          })() : ''}
           ${Number(r.discount_amount) > 0 ? `
             <tr style="color:var(--ok)">
               <td>Chiết khấu ưu đãi (${r.discount_pct}%)</td>
@@ -640,8 +920,26 @@ function priceStepsHtml(P, r, pkg, running) {
           ${r.recurring.map((x) => `<div class="small muted" style="margin-top:2px">🔄 Duy trì: <b>${vnd(x.amount)}</b>/${esc(x.period)} (${esc(x.title)})</div>`).join('')}
         </div>
       ` : ''}
-      ${Q.package_choice ? `<div class="small" style="margin-top:8px">${chip('Gói chọn tay', 'warn')} <b>${esc(Q.package_choice.manual)}</b> thay cho gói đề xuất ${esc(Q.package_choice.auto)}: ${money(Q.package_choice.diff)} <button class="link small" data-act="useAutoPkg">Dùng gói đề xuất</button></div>` : ''}
+      ${Q?.package_choice ? `<div class="small" style="margin-top:8px">${chip('Gói chọn tay', 'warn')} <b>${esc(Q.package_choice.manual)}</b> thay cho gói đề xuất ${esc(Q.package_choice.auto)}: ${money(Q.package_choice.diff)} <button class="link small" data-act="useAutoPkg">Dùng gói đề xuất</button></div>` : ''}
     </div>`;
+}
+
+function priceStepsHtml(P, r, pkg, running) {
+  const Q = S.quick;
+  if (!Q?.baseline) {
+    if (running.length) return `<div class="step"><div class="small muted">① Đánh giá sơ bộ web mẫu</div><div style="font-size:18px;margin:6px 0">⏳ Đang quét ${esc(domainLabel(running[0].url))}…</div><div class="small muted">Giá sơ bộ hiện sau 1–4 phút.</div></div>`;
+    if (!P.requirements.some((x) => x.decision === 'include')) {
+      return `<p class="small muted" style="margin:6px 0">Chưa có tính năng nào được chọn — hãy upload file tính năng của khách ở mục 1 hoặc tick chọn ở mục 2 để xem giá.</p>`;
+    }
+    return receiptBoxHtml(Q, P, r, pkg);
+  }
+  const b = Q.baseline;
+  if (!b.count && !b.package) { // quét xong nhưng không nhận ra gì
+    const warn = `<div class="step"><div class="small muted">① Đánh giá sơ bộ web mẫu</div><p class="checks" style="margin:6px 0"><span class="warn">Không nhận ra tính năng nào trên ${esc(domainLabel(b.domain))} — web có thể chặn máy quét. Bấm <b>Quét lại</b>, tải file tính năng hoặc tick ở mục 2.</span></p></div>`;
+    if (!P.requirements.some((x) => x.decision === 'include')) return warn;
+    return `${warn}${receiptBoxHtml(Q, P, r, pkg)}`;
+  }
+  return receiptBoxHtml(Q, P, r, pkg);
 }
 
 // Cấu thành giá: gói + dịch vụ cộng thêm + làm thêm ngoài gói (để thấy vì sao tổng khác giá niêm yết của gói)
@@ -701,11 +999,15 @@ function tabProfile(el) {
     <label class="f" style="margin-top:8px">Brief / yêu cầu khách<textarea data-pf="brief" style="min-height:120px">${esc(p.brief || '')}</textarea></label>
     <p class="row"><button data-act="saveProfile" ${can('project.edit') ? '' : 'disabled'}>Lưu</button>
     <button class="primary" data-act="suggestBrief" ${can('requirement.edit') ? '' : 'disabled'}>Phân tích brief → đề xuất yêu cầu</button></p>
-    ${sug ? `<div class="panel" style="background:var(--bg)"><b>Đề xuất từ brief</b> <span class="muted small">(${esc(sug.engine)})</span>${sug.warning ? `<div class="chip warn">${esc(sug.warning)}</div>` : ''}
-      <table><thead><tr><th></th><th>Tính năng</th><th>Khách muốn?</th><th class="n">SL</th><th>Căn cứ trong brief</th></tr></thead><tbody>
-      ${sug.items.map((it, i) => `<tr><td><input type="checkbox" data-sug="${i}" ${it.wanted ? 'checked' : ''}></td><td>${esc(it.title)}</td><td>${it.wanted ? chip('Có', 'ok') : chip('Không làm', 'err')}</td><td class="n">${esc(it.quantity ?? '')}</td><td class="small muted">${esc(it.evidence)}</td></tr>`).join('') || `<tr><td colspan="5" class="muted">Không nhận ra tính năng nào trong brief. Hãy mô tả cụ thể hơn (ví dụ: "7 mẫu trang, 50 sản phẩm, đặt bàn online, chat Zalo, 2 ngôn ngữ"), hoặc chạy khảo sát web tham khảo — kết quả khảo sát tự tạo yêu cầu ở tab "Chốt yêu cầu".</td></tr>`}
+    ${reqFilesBoxHtml(P, 'profile')}
+    ${sug ? `<div class="panel" style="background:var(--bg);margin-top:10px"><b>Đề xuất${sug.filename ? ` từ file "${esc(sug.filename)}"` : ' từ brief'}</b> <span class="muted small">(${esc(sug.engine)})</span>${sug.warning ? `<div class="chip warn">${esc(sug.warning)}</div>` : ''}
+      ${sug.complexity ? `<div class="small" style="margin:6px 0">${chip(`📊 Độ phức tạp tài liệu: M${sug.complexity.level} – ${sug.complexity.name} (${sug.complexity.score}/${sug.complexity.max} điểm)`, sug.complexity.level >= 6 ? 'warn' : 'accent')} ${sug.deep_scan?.recommendations ? chip(`🗺️ Bố cục ~S${sug.deep_scan.recommendations.sitemap_level} (${sug.deep_scan.recommendations.estimated_pages} trang)`, '') : ''}</div>` : ''}
+      <table><thead><tr><th></th><th>Tính năng</th><th>Khách muốn?</th><th class="n">SL</th><th>Căn cứ</th></tr></thead><tbody>
+      ${sug.items.map((it, i) => `<tr><td><input type="checkbox" data-sug="${i}" ${it.wanted ? 'checked' : ''}></td><td>${esc(it.title)}</td><td>${it.wanted ? chip('Có', 'ok') : chip('Không làm', 'err')}</td><td class="n">${esc(it.quantity ?? '')}</td><td class="small muted">${esc(it.evidence)}</td></tr>`).join('') || `<tr><td colspan="5" class="muted">Không nhận ra tính năng chuẩn nào. Hãy mô tả cụ thể hơn (ví dụ: "7 mẫu trang, 50 sản phẩm, đặt bàn online, chat Zalo, 2 ngôn ngữ"), hoặc chạy khảo sát web tham khảo.</td></tr>`}
       </tbody></table>
-      ${sug.open_questions?.length ? `<p class="small"><b>Câu hỏi AI gợi ý:</b></p><ul class="small">${sug.open_questions.map((q) => `<li>${esc(q)}</li>`).join('')}</ul>` : ''}
+      ${sug.unmapped?.length ? `<div class="file-unmapped small"><b>⚠️ Yêu cầu đặc thù ngoài danh mục chuẩn (${sug.unmapped.length}):</b><ul>${sug.unmapped.map((u) => `<li><b>${esc(u.title)}</b>${u.tier_label ? ` (${esc(u.tier_label)})` : ''}</li>`).join('')}</ul></div>` : ''}
+      ${sug.deep_scan?.risks?.length ? `<div class="file-unmapped small"><b>🔴 Cảnh báo rủi ro độ phức tạp (${sug.deep_scan.risks.length}):</b><ul>${sug.deep_scan.risks.map((rk) => `<li><b>${esc(rk.title)}</b> — ${esc(rk.mitigation)}</li>`).join('')}</ul></div>` : ''}
+      ${sug.open_questions?.length ? `<p class="small"><b>Câu hỏi cần làm rõ:</b></p><ul class="small">${sug.open_questions.map((q) => `<li>${esc(q)}</li>`).join('')}</ul>` : ''}
       ${sug.items.length ? `<p><button class="primary" data-act="applySuggest">Thêm mục đã chọn vào yêu cầu</button> <span class="muted small">Mục "Không làm" được thêm với quyết định Bỏ.</span></p>` : (P.refs.length ? `<p><a class="chip accent" href="#/p/${p.id}/survey">→ Khảo sát web tham khảo</a></p>` : '')}</div>` : ''}
   </div>
   <div class="panel">
@@ -794,10 +1096,12 @@ function tabReqs(el) {
     <h3 style="margin-top:0">Câu hỏi làm rõ</h3>
     <p class="muted small">Câu hỏi <b>chặn</b> phải được trả lời trước khi phát hành giá cố định; không tự gán công sức bằng 0.</p>
     <table><thead><tr><th>Mã</th><th>Câu hỏi</th><th>Yêu cầu</th><th>Chặn</th><th>Trả lời</th><th>Trạng thái</th></tr></thead><tbody>
-    ${P.questions.map((q) => { const r = P.requirements.find((x) => x.id === q.requirement_id); return `<tr class="${q.status === 'dropped' ? 'excluded' : ''}"><td>${esc(q.code)}</td><td>${esc(q.text)}</td><td class="small">${esc(r?.code || 'chung')}</td>
+    ${P.questions.map((q) => {
+    const r = P.requirements.find((x) => x.id === q.requirement_id); return `<tr class="${q.status === 'dropped' ? 'excluded' : ''}"><td>${esc(q.code)}</td><td>${esc(q.text)}</td><td class="small">${esc(r?.code || 'chung')}</td>
       <td><input type="checkbox" data-q="${q.id}" data-k="blocking" ${q.blocking ? 'checked' : ''}></td>
       <td><input class="w" data-q="${q.id}" data-k="answer" value="${esc(q.answer || '')}"></td>
-      <td>${chip({ open: 'Mở', answered: 'Đã trả lời', dropped: 'Bỏ' }[q.status], { open: q.blocking ? 'err' : 'warn', answered: 'ok', dropped: '' }[q.status])}</td></tr>`; }).join('')}
+      <td>${chip({ open: 'Mở', answered: 'Đã trả lời', dropped: 'Bỏ' }[q.status], { open: q.blocking ? 'err' : 'warn', answered: 'ok', dropped: '' }[q.status])}</td></tr>`;
+  }).join('')}
     </tbody></table>
     <div class="row" style="margin-top:8px"><input id="nq_text" placeholder="Câu hỏi mới…" style="flex:1"><label><input type="checkbox" id="nq_block"> chặn</label><button data-act="addQ">Thêm</button></div>
   </div>`;
@@ -813,17 +1117,17 @@ function tabWbs(el) {
     <p class="muted small">Định mức O/M/P (giờ/đơn vị) lấy từ danh mục ${esc(cat.version)}. ${esc(cat.note)} Sửa định mức/khối lượng cần ghi lý do; sinh lại sẽ thay các dòng tự động (giữ dòng thêm tay).</p>
     <div class="tablewrap"><table><thead><tr><th>Mã</th><th>Đầu việc</th><th>Nhóm</th><th>Vai trò</th><th class="n">SL</th><th>Đơn vị</th><th class="n">O</th><th class="n">M</th><th class="n">P</th><th>Tính tiền</th><th>Có</th><th></th></tr></thead><tbody>
     ${P.lines.map((l) => {
-      const rl = resLines.filter((x) => x.id === l.id);
-      const bill = rl.map((x) => `${x.billing === 'package' ? chip('Trong gói', 'ok') : chip('Ngoài gói', 'accent')}${rl.length > 1 ? ' ×' + x.qty : ''}`).join(' ');
-      const note = rl.map((x) => x.coverage_note).filter(Boolean)[0] || '';
-      return `<tr class="${l.include ? '' : 'excluded'} ${rl.some((x) => x.billing === 'extra') ? 'extra' : ''}"><td class="small">${esc(l.code || '')}</td><td>${esc(l.title)}${l.source === 'manual' ? ' ' + chip('tay') : ''}<div class="small muted">${esc(l.manual_reason || '')}</div></td>
+    const rl = resLines.filter((x) => x.id === l.id);
+    const bill = rl.map((x) => `${x.billing === 'package' ? chip('Trong gói', 'ok') : chip('Ngoài gói', 'accent')}${rl.length > 1 ? ' ×' + x.qty : ''}`).join(' ');
+    const note = rl.map((x) => x.coverage_note).filter(Boolean)[0] || '';
+    return `<tr class="${l.include ? '' : 'excluded'} ${rl.some((x) => x.billing === 'extra') ? 'extra' : ''}"><td class="small">${esc(l.code || '')}</td><td>${esc(l.title)}${l.source === 'manual' ? ' ' + chip('tay') : ''}<div class="small muted">${esc(l.manual_reason || '')}</div></td>
       <td>${esc(l.grp)}</td><td>${esc(l.role)}</td>
       ${['qty', 'o', 'm', 'p'].map((k) => `<td class="n"><input class="num" type="number" step="any" data-ln="${l.id}" data-k="${k}" value="${esc(l[k])}"></td>`).join('').replace('</td>', `</td><td class="small">${esc(l.unit || '')}</td>`)}
       <td class="small">${P.project.pricing.mode === 'package' ? bill + `<div class="muted">${esc(note)}</div>` : '—'}
         <select data-ln="${l.id}" data-k="billing_override" class="small"><option value="">tự động</option><option value="package" ${l.billing_override === 'package' ? 'selected' : ''}>ép trong gói</option><option value="extra" ${l.billing_override === 'extra' ? 'selected' : ''}>ép ngoài gói</option></select></td>
       <td><input type="checkbox" data-ln="${l.id}" data-k="include" ${l.include ? 'checked' : ''}></td>
       <td><button class="link" data-act="delLine" data-id="${l.id}">Xóa</button></td></tr>`;
-    }).join('') || '<tr><td colspan="12" class="muted">Chưa có dòng. Chốt yêu cầu (quyết định "Làm") rồi bấm Sinh dự toán.</td></tr>'}
+  }).join('') || '<tr><td colspan="12" class="muted">Chưa có dòng. Chốt yêu cầu (quyết định "Làm") rồi bấm Sinh dự toán.</td></tr>'}
     </tbody></table></div>
     <details style="margin-top:10px"><summary>+ Thêm dòng thủ công</summary>
       <div class="row" style="margin-top:8px">
@@ -1030,7 +1334,7 @@ async function loadAssetStats() {
 function viewSettings() {
   const m = S.meta; const cat = m.catalog;
   const rc = m.rate_card; const pol = m.policy;
-  const polFields = [['target_margin_pct', 'Biên mục tiêu %'], ['min_margin_pct', 'Biên tối thiểu %'], ['vat_pct', 'VAT %'], ['overhead_pct', 'Chi phí chung % (nếu đơn giá chưa gồm)'], ['package_cost_pct', 'Chi phí gói chuẩn % giá niêm yết'], ['sales_max_discount_pct', 'Sales giảm tối đa %'], ['hosting_gb_price_year', 'Giá thêm 1 GB hosting / năm (VND, giả định)'], ['extra_language_pct', 'Dựng nội dung ngôn ngữ thứ 2 (% giá gói, giả định)'], ['package_upgrade_tolerance_pct', 'Nâng gói gồm trọn phạm vi nếu chỉ đắt hơn (%)'], ['rounding_step', 'Bước làm tròn (VND)'], ['quote_valid_days', 'Hiệu lực báo giá (ngày)']];
+  const polFields = [['target_margin_pct', 'Biên mục tiêu %'], ['min_margin_pct', 'Biên tối thiểu %'], ['vat_pct', 'VAT %'], ['overhead_pct', 'Chi phí chung % (nếu đơn giá chưa gồm)'], ['package_cost_pct', 'Chi phí gói chuẩn % giá niêm yết'], ['sales_max_discount_pct', 'Sales giảm tối đa %'], ['hosting_gb_price_year', 'Giá thêm 1 GB hosting / năm (VND, giả định)'], ['bct_notify_price', 'Phí thông báo Bộ Công Thương ưu đãi khách MBWS (VND)'], ['extra_language_pct', 'Dựng nội dung ngôn ngữ thứ 2 (% giá gói, giả định)'], ['package_upgrade_tolerance_pct', 'Nâng gói gồm trọn phạm vi nếu chỉ đắt hơn (%)'], ['rounding_step', 'Bước làm tròn (VND)'], ['quote_valid_days', 'Hiệu lực báo giá (ngày)']];
   const today = new Date().toISOString().slice(0, 10);
   $app.innerHTML = `<h1>Đơn giá & chính sách</h1>
   <p class="muted">Mỗi thay đổi tạo phiên bản mới có ngày hiệu lực. Báo giá đã duyệt giữ snapshot giá trị cũ nên không bị ảnh hưởng. ${can('settings.edit') ? '' : 'Chỉ quản lý giá / quản trị được sửa.'}</p>
@@ -1039,7 +1343,7 @@ function viewSettings() {
     <table><tbody>${Object.entries(cat.roles).map(([k, v]) => `<tr><td>${k}</td><td>${esc(v)}</td><td class="n"><input type="number" data-rc="${k}" value="${esc(rc?.data[k] ?? '')}" style="width:120px"> ₫/giờ</td></tr>`).join('')}</tbody></table>
     <div class="row" style="margin-top:8px"><label class="f">Mã phiên bản mới<input id="rc_ver" value="RC-${today}"></label><label class="f">Hiệu lực từ<input id="rc_from" type="date" value="${today}"></label><label class="f" style="flex:1">Ghi chú<input id="rc_note"></label><button class="primary" data-act="saveRc" ${can('settings.edit') ? '' : 'disabled'}>Lưu phiên bản</button></div></div>
   <div class="panel"><h3 style="margin-top:0">Chính sách giá — ${esc(pol?.version)} (từ ${esc(pol?.effective_from)})</h3><p class="small muted">${esc(pol?.note || '')}</p>
-    <div class="grid2">${polFields.map(([k, l]) => `<label class="f">${l}<input type="number" step="any" data-pol="${k}" value="${esc(pol?.data[k] ?? ({ hosting_gb_price_year: 500000, extra_language_pct: 30, package_upgrade_tolerance_pct: 5 }[k] ?? ''))}"></label>`).join('')}
+    <div class="grid2">${polFields.map(([k, l]) => `<label class="f">${l}<input type="number" step="any" data-pol="${k}" value="${esc(pol?.data[k] ?? ({ hosting_gb_price_year: 500000, bct_notify_price: 1000000, extra_language_pct: 30, package_upgrade_tolerance_pct: 5 }[k] ?? ''))}"></label>`).join('')}
     <label class="f">Kiểu làm tròn<select data-pol="rounding_mode">${['up', 'nearest', 'down'].map((x) => `<option ${pol?.data.rounding_mode === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label></div>
     <label class="f">Điều kiện thanh toán mặc định<input data-pol="default_payment_terms" value="${esc(pol?.data.default_payment_terms || '')}"></label>
     <div class="row" style="margin-top:8px"><label class="f">Mã phiên bản mới<input id="pol_ver" value="POL-${today}"></label><label class="f">Hiệu lực từ<input id="pol_from" type="date" value="${today}"></label><button class="primary" data-act="savePol" ${can('settings.edit') ? '' : 'disabled'}>Lưu phiên bản</button></div></div>
@@ -1077,10 +1381,173 @@ const val = (id) => document.getElementById(id)?.value?.trim();
 const clearFields = (...ids) => ids.forEach((id) => { const el = document.getElementById(id); if (el) el.value = el.defaultValue = ''; });
 const run = (fn) => async (el) => { try { el.disabled = true; await fn(el); } catch (e) { toast(e.message, true); } finally { el.disabled = false; } };
 
+// Bộ chọn file gắn cố định vào document.body (không bao giờ bị $app.innerHTML xóa mất khi hệ thống đang quét nền / đếm chính xác)
+function getPersistentFileInput() {
+  let inp = document.getElementById('__mbwsFilePicker');
+  if (!inp) {
+    inp = document.createElement('input');
+    inp.type = 'file';
+    inp.id = '__mbwsFilePicker';
+    inp.accept = FILE_ACCEPT;
+    inp.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none';
+    document.body.appendChild(inp);
+    inp.addEventListener('change', async () => {
+      S.pickerOpenUntil = 0;
+      const f = inp.files?.[0];
+      const target = S.fileTarget;
+      inp.value = '';
+      if (!f || !target) return;
+      if (target.kind === 'home') await uploadHomeFile(f);
+      else await uploadProjectFile(f, target.mode, target);
+    });
+    window.addEventListener('focus', () => {
+      // Sau khi đóng hộp thoại Windows File Explorer (dù bấm Open hay Cancel), mở lại cập nhật tiến độ sau 1.2s
+      setTimeout(() => { if (!S.uploadingFile) S.pickerOpenUntil = 0; }, 1200);
+    });
+  }
+  return inp;
+}
+
+function openFilePicker(target) {
+  if (S.uploadingFile) return;
+  S.fileTarget = target;
+  S.pickerOpenUntil = Date.now() + 60000;
+  const inp = getPersistentFileInput();
+  inp.value = '';
+  inp.click();
+}
+
+async function uploadHomeFile(file) {
+  if (!file || S.uploadingFile) return;
+  S.uploadingFile = true;
+  S.uploadStatus = { zone: 'home', err: false, msg: `⏳ Đang tải & đọc file "${file.name}"…` };
+  const btn = document.getElementById('np_file_btn');
+  const zone = document.querySelector('[data-dropzone="home"]');
+  const oldText = btn?.textContent;
+  try {
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang đọc file & tính giá…'; }
+    zone?.classList.add('uploading');
+    const fd = new FormData();
+    fd.append('file', file);
+    if (val('np_domain')) fd.append('ref_urls', val('np_domain'));
+    if (val('np_customer')) fd.append('customer_name', val('np_customer'));
+    if (val('np_brief')) fd.append('brief', val('np_brief'));
+    const r = await apiUpload('/api/projects/from-file', fd);
+    S.uploadStatus = null;
+    if (r.file?.id) S.openFileScans.add(Number(r.file.id));
+    const n = (r.analysis?.items || []).filter((x) => x.wanted).length;
+    const unm = (r.analysis?.unmapped || []).length;
+    const cx = r.analysis?.complexity;
+    const cxTag = cx ? `Độ phức tạp M${cx.level} – ${cx.name} (${cx.score}/${cx.max}đ) · ` : '';
+    toast(
+      n || unm ? `Đã quét "${file.name}": ${cxTag}${n} tính năng chuẩn${unm ? ` (+${unm} mục đặc thù)` : ''} → ${r.preview?.package_code ? 'gói ' + r.preview.package_code + ' · ' : ''}${vnd(r.preview?.price_net)} (chưa VAT)`
+        : `Đã tải "${file.name}" — chưa khớp tính năng chuẩn nào, hãy tick chọn thêm ở mục 2`,
+      !(n || unm),
+    );
+    location.hash = `#/p/${r.id}`;
+  } catch (e) {
+    S.uploadStatus = { zone: 'home', err: true, msg: `⛔ Không đọc/tải được file "${file.name}": ${e.message}` };
+    toast(e.message, true);
+    viewProjects().catch(() => {});
+  } finally {
+    S.uploadingFile = false;
+    S.pickerOpenUntil = 0;
+    if (btn) { btn.disabled = false; btn.textContent = oldText || '📎 Chọn file tính năng & Báo giá'; }
+    zone?.classList.remove('uploading');
+  }
+}
+
+async function uploadProjectFile(file, mode = 'quick', snapshot = null) {
+  if (!file || S.uploadingFile) return;
+  const targetPid = snapshot?.pid || pid();
+  const zoneKey = mode === 'suggest' ? 'profile' : mode;
+  const replaceChecked = snapshot?.replace ?? !!document.getElementById(`reqFileReplace_${zoneKey}`)?.checked;
+  const scopeMode = mode === 'suggest' ? 'suggest' : (replaceChecked ? 'replace' : 'merge');
+  S.uploadingFile = true;
+  S.uploadStatus = { pid: targetPid, zone: zoneKey, err: false, msg: `⏳ Đang tải & quét chuyên sâu file "${file.name}"…` };
+  const zone = document.querySelector(`[data-dropzone="${zoneKey}"]`);
+  try {
+    zone?.classList.add('uploading');
+    renderProject();
+    toast(`⏳ Đang đọc & phân tích file "${file.name}"…`);
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('scope_mode', scopeMode);
+    const r = await apiUpload(`/api/projects/${targetPid}/requirement-file`, fd);
+    if (r.file?.id) S.openFileScans.add(Number(r.file.id));
+    if (scopeMode === 'suggest') {
+      S.briefSug = { ...r.analysis, filename: r.file?.filename || file.name };
+      S.uploadStatus = { pid: targetPid, zone: zoneKey, err: false, msg: `✓ Đã quét xong "${file.name}" — kiểm tra bảng đề xuất bên dưới.` };
+      toast(`Đã quét & phân tích độ phức tạp "${file.name}" — xem chi tiết đề xuất bên dưới.`);
+    } else {
+      const n = (r.analysis?.items || []).filter((x) => x.wanted).length;
+      const unm = (r.analysis?.unmapped || []).length;
+      const cx = r.analysis?.complexity;
+      const cxTag = cx ? `Độ phức tạp M${cx.level} – ${cx.name} (${cx.score}/${cx.max}đ) · ` : '';
+      const okMsg = n || unm
+        ? `✓ Đã quét "${file.name}": ${cxTag}${n} tính năng chuẩn${unm ? ` (+${unm} phân hệ riêng)` : ''} → ${r.preview?.package_code ? 'gói ' + r.preview.package_code + ' · ' : ''}${vnd(r.preview?.price_net)} (chưa VAT)`
+        : `⚠️ Đã tải "${file.name}" nhưng chưa khớp tính năng chuẩn nào — hãy xem bảng chi tiết hoặc tick chọn thêm ở mục 2`;
+      S.uploadStatus = { pid: targetPid, zone: zoneKey, err: !(n || unm), msg: okMsg };
+      toast(okMsg, !(n || unm));
+    }
+    S.uploadingFile = false;
+    await openProject(targetPid, true, false);
+  } catch (e) {
+    S.uploadingFile = false;
+    S.uploadStatus = { pid: targetPid, zone: zoneKey, err: true, msg: `⛔ Không đọc/tải được file "${file.name}": ${e.message}` };
+    toast(e.message, true);
+    renderProject();
+  } finally {
+    S.uploadingFile = false;
+    S.pickerOpenUntil = 0;
+    zone?.classList.remove('uploading');
+  }
+}
+
 const ACT = {
   createProject: run(async () => {
     const { id } = await api('/api/projects', 'POST', { customer_name: val('np_customer'), brief: val('np_brief'), ref_urls: [val('np_domain')].filter(Boolean) });
     location.hash = `#/p/${id}`;
+  }),
+  pickHomeFile: () => openFilePicker({ kind: 'home' }),
+  pickReqFile: (el) => {
+    const mode = el.dataset.mode || 'quick';
+    const zoneKey = mode === 'suggest' ? 'profile' : mode;
+    openFilePicker({
+      kind: 'project',
+      mode,
+      pid: pid(),
+      replace: !!document.getElementById(`reqFileReplace_${zoneKey}`)?.checked,
+    });
+  },
+  delReqFile: run(async (el) => {
+    if (!confirm('Xóa file đính kèm này khỏi hồ sơ? (Các tính năng đã chọn vẫn giữ nguyên)')) return;
+    await api(`/api/projects/${pid()}/files/${el.dataset.id}`, 'DELETE');
+    S.openFileScans.delete(Number(el.dataset.id));
+    toast('Đã xóa file đính kèm');
+    await reload();
+  }),
+  rescanReqFile: run(async (el) => {
+    const fid = Number(el.dataset.id);
+    toast('⏳ Đang quét chi tiết lại nội dung & phân tích độ phức tạp…');
+    const r = await api(`/api/projects/${pid()}/files/${fid}/rescan`, 'POST', {});
+    S.openFileScans.add(fid);
+    const cx = r.analysis?.complexity;
+    const st = r.analysis?.deep_scan?.doc_stats;
+    toast(`Đã quét phân tích lại: ${cx ? `M${cx.level} – ${cx.name} (${cx.score}/${cx.max}đ)` : ''}${st ? ` · ${st.item_count} hạng mục (${st.custom_item_count} đặc thù)` : ''} → ${vnd(r.preview?.price_net)} (chưa VAT)`);
+    await reload();
+  }),
+  addCustomWbs: run(async (el) => {
+    const fid = Number(el.dataset.id);
+    const r = await api(`/api/projects/${pid()}/files/${fid}/add-custom-lines`, 'POST', {});
+    S.openFileScans.add(fid);
+    toast(`Đã đưa ${r.added} hạng mục đặc thù vào dòng dự toán WBS ngoài gói → Giá mới: ${vnd(r.preview?.price_net)} (chưa VAT)`);
+    await reload();
+  }),
+  addDetectedRef: run(async (el) => {
+    const r = await api(`/api/projects/${pid()}/refs`, 'POST', { url: el.dataset.url });
+    toast(r.survey_run_id ? `Đã thêm & bắt đầu quét ${el.dataset.url}` : `Đã thêm ${el.dataset.url}`);
+    await reload();
   }),
   applyBrief: run(async () => { const r = await api(`/api/projects/${pid()}/brief-apply`, 'POST', { brief: document.getElementById('qBrief').value }); toast(r.found ? `Đã nhận ra ${r.found} tính năng từ mô tả` : 'Không nhận ra tính năng nào — hãy tick tay ở mục 2', !r.found); reload(); }),
   printQuick: (el) => { window.open(`/quote/project/${pid()}`, '_blank'); },
@@ -1090,10 +1557,16 @@ const ACT = {
     const P = S.project; const p = P.project; const r = P.preview;
     const pkgCode = p.pricing.package_code || P.meta.auto_package || '';
     const Q = S.quick;
-    const isEco = Q?.options?.mode === 'economy';
+    const reqQty = (f) => { const rq = P.requirements.find((x) => x.feature === f && x.decision === 'include'); return rq?.quantity != null ? Number(rq.quantity) : null; };
+    const dlQ = reqQty('DESIGN_LEVEL');
+    const isEco = Q?.options ? Q.options.mode === 'economy' : !dlQ;
     const opt = Q?.options;
-    const modeLabel = isEco ? 'Tiết kiệm (Giao diện dựng sẵn chuẩn SEO)' : `Thiết kế riêng theo web mẫu (mức M${opt?.level || 2})`;
+    const modeLabel = isEco ? 'Tiết kiệm (Giao diện dựng sẵn chuẩn SEO)' : `Thiết kế riêng may đo (mức M${dlQ || opt?.level || 2})`;
     const refUrl = P.refs[0]?.url || '';
+    const nPages = reqQty('PAGES') ?? p.pricing?.volumes?.templates ?? 6;
+    const nProds = reqQty('DATA_PRODUCTS') ?? p.pricing?.volumes?.products ?? 0;
+    const nPosts = reqQty('DATA_POSTS') ?? p.pricing?.volumes?.posts ?? 0;
+    const nGb = reqQty('HOSTING_STORAGE') ?? p.pricing?.volumes?.storage?.gb ?? 1;
     const lines = [
       `BÁO GIÁ THIẾT KẾ WEBSITE - MATBAO WS`,
       `━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
@@ -1102,7 +1575,7 @@ const ACT = {
       refUrl ? `• Web mẫu tham khảo: ${refUrl}` : null,
       `• Phương án: ${modeLabel}`,
       `• Gói đề xuất: ${pkgCode}${r.package_name ? ' – ' + r.package_name : ''}`,
-      `• Quy mô dự tính: ${p.pricing?.volumes?.templates || 6} mẫu trang · ${p.pricing?.volumes?.products || 0} sản phẩm · ${p.pricing?.volumes?.posts || 0} bài viết · hosting ${p.pricing?.volumes?.storage?.gb || 1} GB`,
+      `• Quy mô dự tính: ${nPages} mẫu trang · ${nProds} sản phẩm · ${nPosts} bài viết · hosting ${nGb} GB`,
       `• Giá dịch vụ (chưa VAT): ${vnd(r.price_net)}`,
       `• Tổng thanh toán (gồm VAT ${r.vat_pct || 10}%): ${vnd(r.total_incl_vat)}`,
       (r.recurring || []).length ? `• Duy trì hằng năm: ${r.recurring.map((x) => `${vnd(x.amount)}/${x.period} (${x.title})`).join(', ')}` : null,
@@ -1142,6 +1615,7 @@ const ACT = {
     const items = [...document.querySelectorAll('[data-sug]')].filter((c) => c.checked).map((c) => S.briefSug.items[Number(c.dataset.sug)]);
     for (const it of items) await api(`/api/projects/${pid()}/requirements`, 'POST', { feature: it.feature, quantity: it.quantity ?? undefined, acceptance: it.acceptance, notes: 'Từ brief: ' + it.evidence, decision: it.wanted ? 'pending' : 'exclude' });
     for (const q of S.briefSug.open_questions || []) await api(`/api/projects/${pid()}/questions`, 'POST', { text: q, blocking: false });
+    for (const u of S.briefSug.unmapped || []) await api(`/api/projects/${pid()}/questions`, 'POST', { text: `Yêu cầu đặc thù cần làm rõ / bóc tách riêng: ${u.title}`, blocking: false });
     S.briefSug = null; toast(`Đã thêm ${items.length} yêu cầu`); location.hash = `#/p/${pid()}/reqs`;
   }),
   addRef: run(async () => { const r = await api(`/api/projects/${pid()}/refs`, 'POST', { url: val('newRef') }); toast(r.survey_run_id ? 'Đã thêm và bắt đầu khảo sát web này' : 'Đã thêm web tham khảo'); clearFields('newRef'); reload(); }),
@@ -1238,9 +1712,33 @@ async function savePricing(patch) {
   S.rec = null; await reload();
 }
 
+document.addEventListener('toggle', (e) => {
+  const d = e.target;
+  if (d?.dataset?.filescan) {
+    const fid = Number(d.dataset.filescan);
+    if (d.open) S.openFileScans.add(fid);
+    else S.openFileScans.delete(fid);
+  }
+}, true);
+
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
-  if (el && ACT[el.dataset.act]) { e.preventDefault(); ACT[el.dataset.act](el); }
+  if (el && ACT[el.dataset.act]) { e.preventDefault(); ACT[el.dataset.act](el); return; }
+  // Cho phép bấm vào bất kỳ chỗ trống nào trong khung .upload-box để mở hộp thoại chọn file nhanh chóng
+  const zone = e.target.closest?.('[data-dropzone]');
+  if (zone && !e.target.closest('label, input, button, a')) {
+    const dz = zone.dataset.dropzone;
+    if (dz === 'home' && can('project.edit')) {
+      openFilePicker({ kind: 'home' });
+    } else if (dz && dz !== 'home' && can('requirement.edit')) {
+      openFilePicker({
+        kind: 'project',
+        mode: dz,
+        pid: pid(),
+        replace: !!document.getElementById(`reqFileReplace_${dz}`)?.checked,
+      });
+    }
+  }
 });
 // Enter trong ô tên miền = bấm nút
 document.addEventListener('keydown', (e) => {
@@ -1249,18 +1747,58 @@ document.addEventListener('keydown', (e) => {
   const act = map[e.target.id];
   if (act) { e.preventDefault(); const btn = document.querySelector(`[data-act="${act}"]`); if (btn && !btn.disabled) ACT[act](btn); }
 });
+document.addEventListener('dragover', (e) => {
+  const z = e.target.closest?.('[data-dropzone]');
+  if (!z) return;
+  e.preventDefault();
+  z.classList.add('dragover');
+});
+document.addEventListener('dragleave', (e) => {
+  const z = e.target.closest?.('[data-dropzone]');
+  if (z && !z.contains(e.relatedTarget)) z.classList.remove('dragover');
+});
+document.addEventListener('drop', (e) => {
+  const z = e.target.closest?.('[data-dropzone]');
+  if (!z) return;
+  e.preventDefault();
+  z.classList.remove('dragover');
+  const f = e.dataTransfer?.files?.[0];
+  if (!f) return;
+  if (z.dataset.dropzone === 'home') uploadHomeFile(f);
+  else if (can('requirement.edit')) uploadProjectFile(f, z.dataset.dropzone);
+});
+
+document.addEventListener('input', (e) => {
+  if (e.target?.id === 'featSearch') {
+    S.featQuery = e.target.value;
+    const pos = e.target.selectionStart;
+    renderQuick();
+    const el = document.getElementById('featSearch');
+    if (el) { el.focus({ preventScroll: true }); try { el.setSelectionRange(pos, pos); } catch {} }
+  }
+});
+
 document.addEventListener('change', async (e) => {
   const t = e.target;
+  if (t.id === 'featSearch' || t.id === '__mbwsFilePicker') return;
   if ((t.tagName === 'INPUT' && !['checkbox', 'radio', 'file'].includes(t.type)) || t.tagName === 'TEXTAREA') t.defaultValue = t.value;
   try {
-    if (t.dataset.measure) {
+    if (t.dataset.fileline) {
+      await api(`/api/projects/${pid()}/file-lines/${t.dataset.fileline}/toggle`, 'POST', { include: t.checked });
+      await reload();
+    } else if (t.dataset.measure) {
       await api(`/api/projects/${pid()}/measure`, 'POST', { key: t.dataset.measure, band: Number(t.value) });
       await reload();
     } else if ('qlevel' in t.dataset) {
-      await api(`/api/projects/${pid()}/quick-feature`, 'POST', { feature: 'DESIGN_LEVEL', include: true, quantity: Number(t.value) });
+      const lv = Number(t.value);
+      await api(`/api/projects/${pid()}/quick-feature`, 'POST', { feature: 'DESIGN_LEVEL', include: lv > 0, quantity: lv > 0 ? lv : null });
       await reload();
     } else if (t.dataset.qfeat) {
       await api(`/api/projects/${pid()}/quick-feature`, 'POST', { feature: t.dataset.qfeat, include: t.checked });
+      await reload();
+    } else if (t.dataset.fqty) {
+      const q = Math.max(1, Number(t.value || 1));
+      await api(`/api/projects/${pid()}/quick-feature`, 'POST', { feature: t.dataset.fqty, include: true, quantity: q });
       await reload();
     } else if ('qsitemap' in t.dataset) {
       // chọn cấp bố cục S → số mẫu trang = sức chứa của cấp đó

@@ -251,6 +251,16 @@ export async function ingest(job, res) {
         if (RANK[f.verification] > RANK[fe.best]) fe.best = f.verification;
       }
     }
+    if (res.sitemap?.status === 'found' && Number(res.sitemap?.urls || 0) > 0 && !featureEv.GSC_INDEX) {
+      const smCode = await addEv({
+        url: res.input,
+        kind: 'feature',
+        feature: 'GSC_INDEX',
+        detail: `Sitemap XML hoạt động (${Number(res.sitemap.urls).toLocaleString('vi-VN')} URL) — sẵn sàng lập chỉ mục Google Search Console`,
+        verification: 'observed',
+      });
+      featureEv.GSC_INDEX = { codes: [smCode], best: 'observed', details: [] };
+    }
     // Khối lượng suy luận từ nhóm URL
     const tpl = res.templates || [];
     // Web nhiều ngôn ngữ (/vi/… + /en/…, hoặc /… + /en/…): sản phẩm, bài viết, mẫu trang có bản ở mỗi ngôn ngữ → chỉ đếm ngôn ngữ chính.

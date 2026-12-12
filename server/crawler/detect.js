@@ -27,7 +27,7 @@ export function detectInPage() {
   const findLink = (pred) => links.find((l) => { try { return pred(l); } catch { return false; } });
   const scriptSrcs = qa('script[src]').map((s) => s.src.toLowerCase());
   const inlineJs = qa('script:not([src])').map((s) => s.textContent.slice(0, 4000)).join('\n').toLowerCase();
-  const iframeSrcs = qa('iframe').map((f) => (f.getAttribute('src') || f.getAttribute('data-src') || f.getAttribute('data-lazy-src') || '').toLowerCase());
+  const iframeSrcs = qa('iframe').map((f) => (f.getAttribute('src') || f.getAttribute('data-src') || f.getAttribute('data-lazy-src') || f.getAttribute('data-litespeed-src') || f.getAttribute('data-ezsrc') || f.getAttribute('data-orig-src') || '').toLowerCase());
   const buttons = qa('button, a, input[type=submit], input[type=button], [role=button]').filter(isReal);
   const text = (document.body?.innerText || '').replace(/\s+/g, ' ');
   const lower = text.toLowerCase();
@@ -58,12 +58,20 @@ export function detectInPage() {
   const buyBtns = buyCandidates.filter((e) => isReal(e) && label(e).length <= 50 && BUY.test(label(e)) && !NOT_ACTION.test(label(e)) && !isCallOrContact(e) && !isInfoLink(e) && !(e.tagName !== 'A' && e.closest('a')));
   const orderLink = findLink((l) => /^(delivery|order|dat-?mon|giao-?hang|shop)\./.test(l.host) || /^(delivery|order online|đặt món|giao hàng|đặt món online)$/i.test(l.text));
   const priceCount = ((document.body?.innerText || '').match(/\d{1,3}(?:[.,]\d{3})+\s?(?:₫|đồng|vnđ|vnd|đ(?![a-zà-ỹ]))/gi) || []).length;
-  if (addToCart) add('CART', `Nút thêm vào giỏ: "${short(label(addToCart) || addToCart.className)}"`);
-  else if (cartBtn) add('CART', `Nút "${short(label(cartBtn))}"`);
-  else if (cartLink) add('CART', `Liên kết giỏ hàng ${cartLink.u.pathname}`);
-  else if (buyBtns.length >= 3 && priceCount >= 3) add('CART', `${buyBtns.length} nút "${short(label(buyBtns[0]))}" cạnh giá sản phẩm`);
+  let cartObserved = false;
+  if (addToCart) { add('CART', `Nút thêm vào giỏ: "${short(label(addToCart) || addToCart.className)}"`); cartObserved = true; }
+  else if (cartBtn) { add('CART', `Nút "${short(label(cartBtn))}"`); cartObserved = true; }
+  else if (cartLink) { add('CART', `Liên kết giỏ hàng ${cartLink.u.pathname}`); cartObserved = true; }
+  else if (buyBtns.length >= 3 && priceCount >= 3) { add('CART', `${buyBtns.length} nút "${short(label(buyBtns[0]))}" cạnh giá sản phẩm`); cartObserved = true; }
   else if (buyBtns.length) add('CART', `Chỉ có nút "${short(label(buyBtns[0]))}" (chưa thấy giỏ hàng)`, 'inferred');
   else if (orderLink) add('CART', `Đặt món/đặt hàng ở hệ thống riêng: ${orderLink.host}`, 'inferred');
+
+  const codMention = /(thanh toán khi nhận hàng|ship\s*cod|thu hộ\s*cod|chuyển khoản ngân hàng)/i.test(text);
+  if (cartObserved) {
+    add('PAYMENT_COD', codMention ? 'Hỗ trợ thanh toán khi nhận hàng (COD) / chuyển khoản ngân hàng' : 'Đặt hàng cơ bản (COD / chuyển khoản) đi kèm giỏ hàng');
+  } else if (codMention && buyBtns.length > 0) {
+    add('PAYMENT_COD', 'Nội dung đặt hàng nhắc tới thanh toán COD / chuyển khoản', 'inferred');
+  }
 
   // ---------- Tìm kiếm ----------
   const searchInput = qa('input[type=search], form[role=search] input, [role=search] input, input[name=s], input[name=q], input[name=keyword], input[name=key], input[name=search], input[name=query], input[name=k], input[placeholder*="tìm" i], input[placeholder*="search" i], input[aria-label*="tìm" i], input[aria-label*="search" i]').find((el) => isReal(el) && !el.closest('[id*="chat" i], [class*="chat" i]') && !/chat/i.test(el.id + ' ' + (el.name || '')));
@@ -76,25 +84,61 @@ export function detectInPage() {
   else if (searchBtn) add('SEARCH', `Nút tìm kiếm "${short(label(searchBtn) || searchBtn.getAttribute('aria-label') || '')}"`, 'inferred');
 
   // ---------- Bộ lọc ----------
-  const FILTER_WORDS = /(bộ lọc|lọc theo|lọc sản phẩm|khoảng giá|mức giá|thương hiệu|filter|refine|price range|brand|kích cỡ|màu sắc)/i;
-  const filterBox = qa('aside, form, [class*="filter" i], [id*="filter" i], [class*="facet" i], [class*="sidebar" i], [class*="refine" i]')
-    .filter((el) => shown(el) && el.tagName !== 'BODY')
+  const FILTER_WORDS = /(bộ lọc|lọc theo|lọc sản phẩm|lọc kết quả|lọc nâng cao|lọc giá|khoảng giá|mức giá|giá từ|giá bán|thương hiệu|hãng sản xuất|hãng xe|dòng xe|tên xe|model xe|đời xe|năm sản xuất|xuất xứ|chất liệu|kích cỡ|kích thước|màu sắc|chọn danh mục|danh mục sản phẩm|loại sản phẩm|nhóm sản phẩm|phân loại|thuộc tính|car manufacturer|vehicle|production year|filter|refine|price range|brand|manufacturer|material|origin)/i;
+  const isNonFilterForm = (el) => {
+    if (el.querySelector('input[type=password], input[type=email], input[type=tel], textarea')) return true;
+    if (el.querySelector('input[name*="phone" i], input[name*="tel" i], input[name*="email" i], input[name*="sdt" i], input[name*="address" i], input[name*="dia-chi" i]')) return true;
+    const t = (el.innerText || '').slice(0, 400).toLowerCase();
+    return /(đăng nhập|mật khẩu|thanh toán|checkout|họ và tên|đăng ký hợp tác|nhận báo giá)/.test(t);
+  };
+  const cmsFilterWidget = qa('.widget_layered_nav, .woocommerce-widget-layered-nav, .widget_price_filter, .price_slider_wrapper, .woof, .wpfFilterWrapper, .yith-wcan-filters, .facetwp-facet, .berocket_single_filter_widget, .jet-smart-filters, .prdctfltr_wc, [class*="product-filter" i], [class*="filter-product" i], [class*="box-filter" i], [class*="filter-box" i], [data-filter-group]')
+    .find((el) => isReal(el) && !isNonFilterForm(el) && qa('input, select, a[href], [role=checkbox], [role=slider], [data-filter], [data-term]', el).length >= 2);
+  const filterBox = qa('aside, form, [class*="filter" i], [id*="filter" i], [class*="facet" i], [class*="sidebar" i], [class*="refine" i], [class*="search" i], [id*="search" i], [class*="tim-kiem" i]')
+    .filter((el) => shown(el) && el.tagName !== 'BODY' && !isNonFilterForm(el))
     .find((el) => {
-      const controls = qa('input[type=checkbox], input[type=radio], input[type=range], select, [role=checkbox], [role=option]', el).length;
-      return controls >= 2 && FILTER_WORDS.test((el.innerText || '').slice(0, 600));
+      const controls = qa('input[type=checkbox], input[type=radio], input[type=range], select:not([name*=sort i]):not([name*=orderby i]):not([name*=lang i]):not([name*=currency i]), [role=checkbox], [role=slider], [role=option]', el).length;
+      if (controls < 2) return false;
+      const sample = ((el.innerText || '').slice(0, 1800) + ' ' + qa('select, input', el).map((c) => (c.getAttribute('name') || '') + ' ' + (c.getAttribute('aria-label') || '') + ' ' + (c.getAttribute('placeholder') || '')).join(' '));
+      return FILTER_WORDS.test(sample);
+    });
+  const FACET_HEADING = /^(bộ lọc(\s+sản phẩm)?|lọc theo\s+\S.*|khoảng giá|mức giá|lọc giá|giá sản phẩm|thương hiệu|hãng sản xuất|hãng xe|dòng xe|đời xe|xuất xứ|màu sắc|kích cỡ|kích thước|chất liệu|price(\s+range)?|filter by\s+\S.*|brands?)$/i;
+  const sidebarFilterBlock = qa('aside, [class*="sidebar" i], [class*="filter" i], [id*="filter" i], [class*="widget" i]')
+    .filter((el) => isReal(el) && !el.closest('header, nav, footer') && !isNonFilterForm(el))
+    .find((el) => {
+      const hd = qa('h2, h3, h4, h5, .widget-title, [class*="filter-title" i], legend', el).find((h) => {
+        const ht = label(h);
+        return ht.length >= 4 && ht.length <= 45 && FACET_HEADING.test(ht);
+      });
+      return hd && qa('a[href], input[type=checkbox], input[type=radio], [role=checkbox], [data-filter]', el).length >= 3;
     });
   const isProductPage = /"@type"\s*:\s*\[?\s*"product"/i.test(qa('script[type="application/ld+json"]').map((x) => x.textContent).join(' '));
-  const filterLinks = isProductPage ? [] : links.filter((l) => same(l) && !/\/(products?|san-pham|sp)\/[^/]+\/?$/.test(l.u.pathname.toLowerCase()) && /[?&](brand|thuong-?hieu|price|gia|min_?price|max_?price|filter[^=]*|attr[^=]*|pa_[a-z]+|color|mau|size|kich-?thuoc)=/.test(l.path));
-  const filterBtn = buttons.find((e) => /^(bộ lọc|lọc|filter|filters|lọc sản phẩm)$/i.test(label(e)));
-  if (filterBox) add('FILTER', `Khối lọc có ô chọn: "${short(filterBox.innerText || '', 70)}"`);
-  else if (filterLinks.length >= 2) add('FILTER', `${filterLinks.length} liên kết lọc, ví dụ ${filterLinks[0].u.search}`);
+  const filterLinks = isProductPage ? [] : links.filter((l) => same(l) && !/\/(products?|san-pham|sp)\/[^/]+\/?$/.test(l.u.pathname.toLowerCase()) && /[?&](brand|brands|vendor|manufacturer|maker|thuong-?hieu|hang|hang-?xe|dong-?xe|model|doi-?xe|nam|xuat-?xu|origin|price|gia|muc-?gia|khoang-?gia|min_?price|max_?price|price_?min|price_?max|filter[^=]*|f_[a-z0-9_-]+|query_type_[a-z0-9_-]+|attr[^=]*|pa_[a-z0-9_-]+|color|mau|mau-?sac|size|kich-?thuoc|kich-?co|chat-?lieu|material|category|cat|danh-?muc|loai)=[^&]+/.test(l.path));
+  const distinctFilterUrls = [...new Set(filterLinks.map((l) => l.u.pathname + l.u.search))];
+  const filterBtn = buttons.find((e) => /^(bộ lọc(\s+sản phẩm|\s+tìm kiếm|\s+nâng cao)?|lọc\s+(sản phẩm|nâng cao|kết quả)|lọc\s*&\s*sắp xếp|lọc|filters?|product\s+filters?|filter\s*&\s*sort)(\s*\(\d+\))?$/i.test(label(e)));
+  if (cmsFilterWidget) add('FILTER', `Widget lọc sản phẩm: "${short(cmsFilterWidget.innerText || cmsFilterWidget.className, 70)}"`);
+  else if (filterBox) add('FILTER', `Khối lọc có ô chọn: "${short(filterBox.innerText || '', 70)}"`);
+  else if (sidebarFilterBlock) add('FILTER', `Cột lọc thuộc tính: "${short(sidebarFilterBlock.innerText || '', 70)}"`);
+  else if (distinctFilterUrls.length >= 2) add('FILTER', `${distinctFilterUrls.length} liên kết lọc, ví dụ ${filterLinks[0].u.search}`);
   else if (filterBtn) add('FILTER', `Nút "${short(label(filterBtn))}"`);
   else if (qa('select[name*=sort i], select[name*=orderby i]').some(isReal)) add('FILTER', 'Chỉ có ô sắp xếp (chưa thấy bộ lọc thuộc tính)', 'inferred');
 
   // ---------- Form liên hệ ----------
-  const contactForms = qa('form').filter(isReal).filter((f) => !f.querySelector('input[type=password]') && f.querySelector('textarea, input[type=email], input[type=tel], input[name*=phone i], input[name*=email i], input[name*=sdt i], input[name*=dien-thoai i]'));
+  const isSearchOrCartForm = (f) => {
+    if ((f.getAttribute('role') || '').toLowerCase() === 'search') return true;
+    if (/\b(cart|woocommerce-cart-form|search-form|searchform)\b/i.test(f.className || '')) return true;
+    if (f.querySelector('button[name="add-to-cart"], .single_add_to_cart_button')) return true;
+    return false;
+  };
+  const hasContactField = (f) => {
+    if (f.querySelector('textarea, input[type=email], input[type=tel]')) return true;
+    return qa('input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=search]):not([type=checkbox]):not([type=radio])', f).some((inp) => {
+      const meta = `${inp.getAttribute('name') || ''} ${inp.getAttribute('id') || ''} ${inp.getAttribute('placeholder') || ''} ${inp.getAttribute('aria-label') || ''}`;
+      return /(phone|mobile|tel|sdt|sđt|dien[-_ ]?thoai|điện thoại|hotline|email|e-mail|loi[-_ ]?nhan|lời nhắn|noi[-_ ]?dung|nội dung|message)/i.test(meta);
+    });
+  };
+  const contactForms = qa('form').filter(isReal).filter((f) => !f.querySelector('input[type=password]') && !isSearchOrCartForm(f) && hasContactField(f));
   const gform = iframeSrcs.find((s) => /docs\.google\.com\/forms|forms\.gle/.test(s));
-  if (contactForms.length) add('CONTACT_FORM', `${contactForms.length} form có trường liên hệ (${contactForms.map((f) => [...f.querySelectorAll('input[type=email],input[type=tel],textarea')].map((i) => i.type || i.tagName.toLowerCase()).join('+')).slice(0, 2).join('; ')})`);
+  if (contactForms.length) add('CONTACT_FORM', `${contactForms.length} form có trường liên hệ (${contactForms.map((f) => [...f.querySelectorAll('input[type=email],input[type=tel],textarea')].map((i) => i.type || i.tagName.toLowerCase()).join('+') || 'text').slice(0, 2).join('; ')})`);
   else if (gform) add('CONTACT_FORM', 'Google Form nhúng');
   // Landing đăng ký: form ≥ 5 trường, có ô lựa chọn, nội dung đăng ký/hợp tác (không phải đăng nhập, thanh toán, giỏ hàng)
   const leadForm = qa('form').filter(shown).find((f) => {
@@ -110,15 +154,18 @@ export function detectInPage() {
 
   // ---------- Kênh liên hệ ----------
   const zalo = findLink((l) => hostIs(l, 'zalo.me', 'chat.zalo.me', 'oa.zalo.me', 'zalo.vn'));
-  const zaloWidget = scriptSrcs.find((s) => /sp\.zalo\.me|zalo\.me\/plugins/.test(s)) || qa('.zalo-chat-widget, [class*="zalo-chat" i]').find(isReal);
+  const zaloWidget = scriptSrcs.find((s) => /sp\.zalo\.me|zalo\.me\/plugins/.test(s))
+    || qa('#zalo-vr, .zalo-vr, .zalo-chat-widget, [class*="zalo-chat" i], [class*="btn-zalo" i], [class*="zalo-btn" i], [onclick*="zalo.me" i], [data-href*="zalo.me" i]').find(isReal);
   if (zalo) add('CHAT_ZALO', zalo.u.href);
-  else if (zaloWidget) add('CHAT_ZALO', 'Widget chat Zalo');
+  else if (zaloWidget) add('CHAT_ZALO', typeof zaloWidget === 'string' ? 'Widget chat Zalo' : `Nút chat Zalo (${zaloWidget.id || short(zaloWidget.className || '', 40)})`);
   const mess = findLink((l) => hostIs(l, 'm.me', 'messenger.com'));
   const messWidget = qa('.fb-customerchat, [class*="fb_customer_chat" i], [class*="fb-customerchat" i]')[0] || (/customerchat/.test(inlineJs) && /connect\.facebook\.net/.test(scriptSrcs.join(' ') + inlineJs));
   if (mess) add('MESSENGER', mess.u.href);
   else if (messWidget) add('MESSENGER', 'Plugin chat Messenger (customerchat)');
-  const tel = findLink((l) => /^tel:/i.test(l.href));
+  const tel = findLink((l) => /^(tel|callto):/i.test(l.href));
+  const phoneWidget = !tel && qa('#phone-vr, .phonering-alo-phone, [onclick*="tel:" i]').find(isReal);
   if (tel) add('PHONE_CALL', tel.href);
+  else if (phoneWidget) add('PHONE_CALL', 'Nút gọi điện nổi (floating hotline)');
   const mapFrame = iframeSrcs.find((s) => /google\.[a-z.]+\/maps|maps\.google\.|google\.com\/maps\/embed/.test(s));
   const mapLink = findLink((l) => (/^(maps\.app\.goo\.gl|goo\.gl)$/.test(l.host) && /maps|\//.test(l.path)) || (/google\.[a-z.]+$/.test(l.host) && l.path.startsWith('/maps')));
   if (mapFrame) add('MAP', 'Bản đồ Google Maps nhúng');
@@ -174,15 +221,17 @@ export function detectInPage() {
   const BOOK_HOSTS = ['tablecheck.com', 'opentable.com', 'quandoo.com', 'resy.com', 'eatigo.com', 'pasgo.vn', 'booking.com', 'agoda.com', 'calendly.com', 'simplybook.me', 'setmore.com', 'fresha.com'];
   const bookExt = findLink((l) => BOOK_HOSTS.some((h) => hostIs(l, h)));
   const bookPath = findLink((l) => same(l) && /(^|\/)(dat-ban|dat-lich|dat-cho|dat-phong|dat-hen|booking|reservations?|book-a-table|book-now)(\/|$|\?|\.)/.test(l.u.pathname.toLowerCase()));
-  const bookForm = qa('form').filter(isReal).find((f) => f.querySelector('input[type=date], input[type=time], input[type=datetime-local], input[name*=date i], input[name*=ngay i]') && /(đặt bàn|đặt lịch|đặt chỗ|đặt phòng|đặt hẹn|booking|reservation|reserve|book)/i.test(f.innerText || ''));
+  const bookForm = qa('form').filter(isReal).find((f) => f.querySelector('input[type=date], input[type=time], input[type=datetime-local], input[name*=date i], input[name*=ngay i], input[name*=checkin i], input[name*=check_in i]') && /(đặt bàn|đặt lịch|đặt chỗ|đặt phòng|đặt tour|đặt vé|đặt hẹn|lưu trú|số khách|booking|reservation|reserve|book|check-?in)/i.test(f.innerText || ''));
   const bookSub = findLink((l) => /^(booking|reservations?|reserve|book|datban|dat-ban|datlich|dat-lich)\./.test(l.host));
-  const bookCta = findLink((l) => /^(reservations?|đặt bàn|đặt bàn ngay|đặt chỗ|đặt phòng|book a table|book now|đặt lịch hẹn)$/i.test(l.text) && l.href && !/^(#|javascript:)/i.test(l.href) && !/tư vấn/i.test(l.text));
-  const bookBtn = buttons.find((e) => /(đặt bàn|đặt lịch|đặt chỗ|đặt phòng|đặt hẹn|booking|book now|book a table|reservation|reserve)/i.test(label(e)));
+  const bookCta = findLink((l) => /^(reservations?|đặt bàn|đặt bàn ngay|đặt chỗ|đặt phòng|đặt phòng ngay|đặt tour|đặt tour ngay|đặt vé|book a table|book now|book tour|đặt lịch hẹn)$/i.test(l.text) && l.href && !/^(#|javascript:)/i.test(l.href) && !/tư vấn/i.test(l.text));
+  const bookBtn = buttons.find((e) => /(đặt bàn|đặt lịch|đặt chỗ|đặt phòng|đặt tour|đặt vé|đặt hẹn|booking|book now|book a table|book tour|reservation|reserve)/i.test(label(e)) && !/tư vấn/i.test(label(e)));
+  const hasBookingCalendar = bookBtn && (/(lịch\s*&\s*giá|ngày khởi hành|ngày nhận phòng|chọn ngày|số khách\s*\d)/i.test(text) || qa('[class*="calendar" i], [class*="datepicker" i], input[type=date]').some(isReal));
   if (bookForm) add('BOOKING', `Form đặt chỗ có chọn ngày/giờ`);
   else if (bookExt) add('BOOKING', `Liên kết hệ thống đặt chỗ ${bookExt.host}`);
   else if (bookSub) add('BOOKING', `Hệ thống đặt chỗ ${bookSub.host}`);
   else if (bookCta) add('BOOKING', `Nút "${short(bookCta.text)}" → ${short(bookCta.u ? bookCta.u.href : bookCta.href, 60)}`);
   else if (bookPath) add('BOOKING', `Liên kết ${bookPath.u.pathname}`);
+  else if (hasBookingCalendar) add('BOOKING', `Lịch chọn ngày & nút "${short(label(bookBtn))}"`);
   else if (bookBtn) add('BOOKING', `Nút "${short(label(bookBtn))}"`, 'inferred');
   else if (/(đặt bàn|đặt lịch|đặt chỗ|đặt phòng|booking|reservation)/i.test(lower)) add('BOOKING', 'Nội dung nhắc tới đặt chỗ', 'inferred');
   const CHAT = /(tawk\.to|subiz|crisp\.chat|tidio|intercom|livechatinc|fchat\.vn|botpress|chatwoot|static\.zdassets|zopim|botbanhang|ahachat|cxgenie|dialogflow|smax\.ai|chatbase|vbot)/;
@@ -190,6 +239,37 @@ export function detectInPage() {
   if (chatJs) add('AI_ASSISTANT', `Widget chat trực tuyến (${short(chatJs.replace(/^https?:\/\//, ''), 50)}) — cần hỏi có dùng AI không`, 'inferred');
   const market = findLink((l) => hostIs(l, 'shopee.vn', 'lazada.vn', 'tiki.vn') || (hostIs(l, 'tiktok.com') && /shop/.test(l.path)));
   if (market) add('OMNI_SYNC', `Liên kết sàn: ${market.host}`, 'inferred');
+
+  // ---------- Tính năng nền tảng & cơ bản của website (Responsive, SEO, SSL, Tốc độ, GSC, BCT) ----------
+  const viewportMeta = document.querySelector('meta[name="viewport"]')?.getAttribute('content') || '';
+  if (/(width\s*=\s*device-width|initial-scale)/i.test(viewportMeta)) {
+    add('RESPONSIVE', `Thẻ viewport tương thích đa thiết bị (${short(viewportMeta, 60)})`);
+  }
+  const metaDesc = (document.querySelector('meta[name="description"]')?.getAttribute('content') || '').trim();
+  const canonical = document.querySelector('link[rel="canonical"]')?.getAttribute('href') || '';
+  const ogTitle = document.querySelector('meta[property="og:title"]')?.getAttribute('content') || '';
+  if (metaDesc.length >= 10 || canonical || ogTitle || jsonld.trim().length > 20) {
+    const seoParts = [
+      metaDesc.length >= 10 && 'meta description',
+      canonical && 'canonical',
+      ogTitle && 'OpenGraph',
+      jsonld.trim().length > 20 && 'Schema JSON-LD',
+    ].filter(Boolean);
+    add('SEO', `Cấu trúc chuẩn SEO kỹ thuật (${seoParts.join(', ')})`);
+  }
+  if (location.protocol === 'https:' && document.body && document.body.children.length > 0) {
+    add('SSL_BACKUP', 'Chứng chỉ bảo mật SSL (kết nối HTTPS)');
+  }
+  const gscMeta = document.querySelector('meta[name="google-site-verification"]');
+  const sitemapLink = document.querySelector('link[rel="sitemap"]');
+  if (gscMeta) add('GSC_INDEX', 'Thẻ xác minh Google Search Console (google-site-verification)');
+  else if (sitemapLink) add('GSC_INDEX', `Liên kết Sitemap (${short(sitemapLink.getAttribute('href') || '', 60)})`);
+  const lazyOrWebp = qa('img[loading="lazy"], img[data-src], img[data-lazy-src], img[data-litespeed-src], source[type="image/webp"], img[src*=".webp" i]');
+  if (lazyOrWebp.length >= 2) {
+    add('PAGE_SPEED', `Tối ưu tải ảnh nhanh (${lazyOrWebp.length} phần tử WebP / Lazy-load)`);
+  }
+  const bctLink = findLink((l) => hostIs(l, 'online.gov.vn'));
+  if (bctLink) add('BCT_NOTIFY', `Logo / liên kết Bộ Công Thương (${short(bctLink.u.href, 70)})`, 'inferred');
 
   // Gợi ý loại trang (để đếm sản phẩm khi URL không có chữ "san-pham")
   const isHomePage = location.pathname === '/' || /^\/(index\.(html?|php))?$/i.test(location.pathname);

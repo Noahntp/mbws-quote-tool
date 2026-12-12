@@ -329,13 +329,13 @@ fs.mkdirSync(cfg.assetDir, { recursive: true });
       result.block_kind = netBlock ? 'net' : denied ? 'denied' : home?.blocked ? 'wall' : null;
       return finish(false, homeFail);
     }
-    // mở rộng khám phá qua một số trang menu khác loại
-    const firstGroups = groupTemplates([...discovered.values()]).filter((g) => g.template !== 'home');
+    // mở rộng khám phá qua một số trang menu khác loại (lấy trên cả discovered + counted để sitemap > 5.000 URL đầu không làm sót trang danh mục/liên hệ)
+    const firstGroups = groupTemplates([...discovered.values(), ...counted.values()]).filter((g) => g.template !== 'home');
     for (const g of sampleUrls(firstGroups, Math.min(5, MAX_URLS - 1), 1)) {
       if (visited.size >= MAX_URLS) break;
       await visit(g.url, g.template, g.kind);
     }
-    const groups = groupTemplates([...discovered.values()]);
+    const groups = groupTemplates([...discovered.values(), ...counted.values()]);
     result.templates = groups.map((g) => ({ template: g.template, kind: g.kind, url_count: g.urls.length, examples: g.urls.slice(0, 5) }));
     for (const s of sampleUrls(groups, MAX_URLS, 2)) {
       if (visited.size >= MAX_URLS || timeLeft() < 15000) break;

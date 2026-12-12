@@ -111,6 +111,13 @@ CREATE TABLE IF NOT EXISTS deep_scans (
   locked_at TEXT, state_json TEXT, progress_json TEXT, result_json TEXT, error TEXT, applied INTEGER NOT NULL DEFAULT 0,
   created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')), finished_at TEXT);
 
+-- File yêu cầu tính năng do khách gửi (Word, Excel, CSV, PDF, TXT...): lưu thông tin, nội dung trích xuất và bản gốc trong assets
+CREATE TABLE IF NOT EXISTS project_files (
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  filename TEXT NOT NULL, content_type TEXT NOT NULL, size INTEGER NOT NULL, asset_path TEXT,
+  extracted_text TEXT, analysis_json TEXT, uploaded_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')));
+
 -- Ảnh chụp dẫn chứng (lưu trong CSDL để chạy được trên máy chủ không có ổ đĩa cố định)
 CREATE TABLE IF NOT EXISTS assets (
   path TEXT PRIMARY KEY, content_type TEXT NOT NULL, data BLOB NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));

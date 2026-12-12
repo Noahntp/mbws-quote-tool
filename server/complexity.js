@@ -9,6 +9,9 @@
 // Ngưỡng là GIẢ ĐỊNH hiệu chỉnh trên 8 web thật (11/2026) — chỉnh tại RUBRIC / LEVEL_FROM.
 
 import { localeStats } from './crawler/urls.js';
+import { assessFileComplexity, FILE_RUBRIC } from './file-complexity.js';
+
+export { assessFileComplexity, FILE_RUBRIC };
 
 const NAMES = { 1: 'Tối giản', 2: 'Cơ bản', 3: 'Tiêu chuẩn', 4: 'Mở rộng', 5: 'Nâng cao', 6: 'Phức tạp', 7: 'Chuyên sâu', 8: 'Cao cấp' };
 const fmt = (n) => Number(n || 0).toLocaleString('vi-VN');
@@ -105,6 +108,7 @@ export function assessComplexity(measured, overrides = {}) {
 /** Đánh giá đã lưu → tính lại theo bảng hiện hành (không cần quét lại khi chỉnh ngưỡng). Bản đo cũ (trước v2) giữ nguyên, đánh dấu legacy. */
 export function refreshAssessment(c) {
   if (!c) return null;
+  if (c.source === 'file' && c.measured) return { ...c, ...assessFileComplexity(c.measured, c.overrides || {}) };
   if (c.measured) return { ...c, ...assessComplexity(c.measured, c.overrides || {}) };
   return { ...c, legacy: true };
 }

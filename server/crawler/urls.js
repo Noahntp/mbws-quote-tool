@@ -61,8 +61,8 @@ const KINDS = [
   ['about', /(^|\/)(gioi-thieu|about|about-us|ve-chung-toi)(\/|$|\.)/i],
   ['policy', /(^|\/)(chinh-sach|policy|policies|dieu-khoan|terms|privacy|faq|huong-dan)[^/]*(\/|$|\.)/i],
   ['recruit', /(^|\/)(tuyen-dung|career|careers|jobs)(\/|$|\.)/i],
-  ['blog', /(^|\/)(tin-tuc|blog|blogs|news|bai-viet|kien-thuc|cam-nang|article|articles|post)(\/|$|\.)/i],
-  ['product', /(^|\/)(san-pham|product|products|shop|cua-hang|collections|danh-muc|category|product-category)(\/|$|\.)/i],
+  ['blog', /(^|\/)(tin-tuc|tin-tuc-su-kien|blog|blogs|news|bai-viet|kien-thuc|cam-nang|chuyen-muc|goc-tu-van|kinh-nghiem|article|articles|post)(\/|$|\.)/i],
+  ['product', /(^|\/)(san-pham|product|products|shop|cua-hang|collections|danh-muc|danh-muc-san-pham|nhom-san-pham|loai-san-pham|dong-san-pham|nganh-hang|category|product-category|product-cat|thuong-hieu|brands?|tours?)(\/|$|\.)/i],
   ['service', /(^|\/)(dich-vu|service|services|giai-phap|solutions?)(\/|$|\.)/i],
   ['project', /(^|\/)(du-an|projects?|portfolio|thu-vien|gallery)(\/|$|\.)/i],
   ['booking', /(^|\/)(dat-lich|booking|dat-ban|dat-phong|reservation)(\/|$|\.)/i],
@@ -86,10 +86,11 @@ export function classify(url) {
   for (const [kind, re] of KINDS) {
     if (re.test(path)) {
       if (['blog', 'product', 'service', 'project'].includes(kind)) {
-        // /san-pham → list ; /san-pham/abc → detail ; /danh-muc/abc → list
+        // /san-pham → list ; /san-pham/abc → detail ; /danh-muc/abc hoặc /danh-muc-san-pham/cha/con → list
         const idx = segs.findIndex((s) => re.test('/' + s + '/'));
         const rest = segs.length - 1 - idx;
-        const isCategory = /danh-muc|category|collections|product-category/i.test(path) && rest <= 1;
+        const isDirectDetail = /\/(products?|san-pham|sp|tours?)\/[^/]+\/?$/i.test(path);
+        const isCategory = !isDirectDetail && /danh-muc|nhom-san-pham|loai-san-pham|dong-san-pham|nganh-hang|category|product-cat|collections|thuong-hieu|brands?|chuyen-muc/i.test(path) && rest <= 2;
         return { kind, template: `${kind}:${rest <= 0 || isCategory ? 'list' : 'detail'}` };
       }
       return { kind, template: kind };

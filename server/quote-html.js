@@ -2,20 +2,26 @@
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const vnd = (n) => (n == null ? '—' : Math.round(Number(n)).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' ₫');
 
-// Cơ sở xác định mức thiết kế (may đo) — bảng tiêu chí công khai, khách tự kiểm chứng được trên web mẫu.
+// Cơ sở xác định mức thiết kế (may đo) — bảng tiêu chí công khai, khách tự kiểm chứng được trên web mẫu hoặc tài liệu yêu cầu.
 function measureSection(s, economy) {
   const c = s.pricing?.complexity;
   const dl = s.requirements.find((x) => x.feature === 'DESIGN_LEVEL' && x.decision === 'include');
   if (!c?.rows || !dl) return '';
-  let host = ''; try { host = new URL(c.url).hostname.replace(/^www\./, ''); } catch {}
-  return `<h2>Cơ sở xác định mức thiết kế</h2>
-<p>Mức thiết kế <b>M${esc(dl.quantity)}</b> được xác định theo bảng tiêu chí đo trên web mẫu <b>${esc(host)}</b>${c.at ? ` (đo ngày ${esc(String(c.at).slice(0, 10))})` : ''}. Tính năng và số trang đã tính trong gói nên không cộng lại ở đây.</p>
-<table><thead><tr><th>Tiêu chí</th><th>Cách đo</th><th>Kết quả trên web mẫu</th><th>Mức</th><th style="text-align:right">Điểm</th></tr></thead><tbody>
+  const isFile = c.source === 'file';
+  let host = '';
+  if (!isFile) { try { host = new URL(c.url).hostname.replace(/^www\./, ''); } catch {} }
+  const srcText = isFile
+    ? `tài liệu yêu cầu <b>${esc(c.filename || 'khách gửi')}</b>`
+    : `web mẫu <b>${esc(host)}</b>`;
+  const valCol = isFile ? 'Phát hiện trong tài liệu' : 'Kết quả trên web mẫu';
+  return `<h2>Cơ sở xác định mức thiết kế &amp; độ phức tạp</h2>
+<p>Mức thiết kế <b>M${esc(dl.quantity)}</b> được xác định theo bảng tiêu chí phân tích trên ${srcText}${c.at ? ` (ngày ${esc(String(c.at).slice(0, 10))})` : ''}. Tính năng và số trang đã tính trong gói nên không cộng trùng chi phí.</p>
+<table><thead><tr><th>Tiêu chí</th><th>Cách đánh giá</th><th>${valCol}</th><th>Mức</th><th style="text-align:right">Điểm</th></tr></thead><tbody>
 ${c.rows.map((x) => `<tr><td>${esc(x.title)}</td><td class="muted">${esc(x.how)}</td><td>${esc(x.value)}</td><td>${esc(x.label)}</td><td class="n">${x.pts}</td></tr>`).join('')}
-<tr class="total"><td colspan="4">Tổng điểm → mức thiết kế theo đo lường</td><td class="n">${c.score} → M${esc(c.level)}</td></tr></tbody></table>
-${Number(dl.quantity) !== Number(c.level) ? `<p>Mức áp dụng <b>M${esc(dl.quantity)}</b> ${Number(dl.quantity) > Number(c.level) ? 'cao' : 'thấp'} hơn mức đo M${esc(c.level)} — điều chỉnh theo đánh giá thiết kế của web mẫu (những yếu tố máy đo không đo được như ảnh minh họa riêng, số khối nội dung, mức đầu tư giao diện).</p>` : ''}
+<tr class="total"><td colspan="4">Tổng điểm → mức thiết kế theo phân tích</td><td class="n">${c.score}/${c.max} → M${esc(c.level)}</td></tr></tbody></table>
+${Number(dl.quantity) !== Number(c.level) ? `<p>Mức áp dụng <b>M${esc(dl.quantity)}</b> ${Number(dl.quantity) > Number(c.level) ? 'cao' : 'thấp'} hơn mức phân tích tự động M${esc(c.level)} — điều chỉnh theo phạm vi thiết kế thực tế thống nhất với khách hàng.</p>` : ''}
 <p class="muted">Thang quy đổi: ${esc(c.scale_text || '')}.</p>
-${economy ? `<p><b>Phương án tiết kiệm:</b> nếu dùng giao diện mẫu dựng sẵn (không làm giống web mẫu) với cùng tính năng — gói ${esc(economy.package || '')}, giá từ <b>${vnd(economy.price)}</b> (trước thuế).</p>` : ''}`;
+${economy ? `<p><b>Phương án tiết kiệm:</b> nếu dùng giao diện mẫu dựng sẵn với cùng danh mục tính năng chuẩn — gói ${esc(economy.package || '')}, giá từ <b>${vnd(economy.price)}</b> (trước thuế).</p>` : ''}`;
 }
 
 export function renderCustomerQuote(v, { draft, preliminary, economy } = {}) {

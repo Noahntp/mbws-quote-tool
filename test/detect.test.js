@@ -10,10 +10,10 @@ let browser;
 before(async () => { browser = await chromium.launch(); });
 after(async () => { await browser?.close(); });
 
-async function detect(html, url = 'https://shop.test/') {
+async function detect(html, url = 'https://shop.test/', head = '') {
   const page = await browser.newPage();
   await page.route('**/*', (r) => (r.request().url() === url
-    ? r.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: `<!doctype html><html><head><meta charset="utf-8"></head><body>${html}</body></html>` })
+    ? r.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: `<!doctype html><html><head><meta charset="utf-8">${head}</head><body>${html}</body></html>` })
     : r.abort()));
   await page.goto(url);
   const d = await page.evaluate(detectInPage);
@@ -175,4 +175,42 @@ test('lưới sản phẩm không có tiêu đề h2–h4 (ảnh + tên trong li
     <div class="pagination"><a href="/san-pham/&page=0">‹</a><a href="/san-pham/&page=2">2</a><a href="/san-pham/&page=3">3</a><a href="/san-pham/&page=4">»</a></div>`, 'https://shop.test/san-pham/');
   assert.equal(d.list_items.count, 12);
   assert.equal(d.pagination_max, 4);
+});
+
+test('nhận diện đa dạng bộ lọc sản phẩm (thanh chọn hãng xe/dòng xe/đời xe, widget WooCommerce, cột lọc mức giá) và các tính năng cơ bản', async () => {
+  // 1. Thanh lọc phụ tùng ô tô (Hãng xe / Tên xe / Năm sản xuất) + giỏ hàng + các tính năng cơ bản (Responsive, SEO, SSL, GSC, PageSpeed, COD, Zalo VR, CF7)
+  const head = `
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Chuyên cung cấp phụ tùng ô tô Toyota, Ford, Honda chính hãng giá tốt nhất">
+    <link rel="canonical" href="https://phutung.test/san-pham/">
+    <meta name="google-site-verification" content="abc123xyz">`;
+  const { f } = await detect(`
+    <div class="box-search-car">
+      <select name="manufacturer"><option>Hãng xe</option><option>TOYOTA</option><option>FORD</option></select>
+      <select name="model"><option>Tên xe (Model xe)</option><option>INNOVA</option><option>VIOS</option></select>
+      <select name="year"><option>Năm sản xuất (Đời xe)</option><option>2022</option><option>2024</option></select>
+      <button type="button">Tìm kiếm</button>
+    </div>
+    <a href="/gio-hang/">Giỏ hàng (0)</a>
+    <img src="/sp1.webp" loading="lazy"><img src="/sp2.webp" loading="lazy">
+    <form class="wpcf7-form"><input type="text" name="your-name" placeholder="Họ tên"><input type="text" name="text-88" placeholder="Số điện thoại của bạn"><button>Gửi</button></form>
+    <div id="button-contact-vr"><div id="zalo-vr"><a href="#">Zalo</a></div><div id="phone-vr"><a href="#">Gọi</a></div></div>
+    <footer><a href="http://online.gov.vn/Home/WebDetails/12345">Đã thông báo BCT</a></footer>
+  `, 'https://phutung.test/san-pham/', head);
+  for (const k of ['FILTER', 'CART', 'PAYMENT_COD', 'RESPONSIVE', 'SEO', 'SSL_BACKUP', 'GSC_INDEX', 'PAGE_SPEED', 'CONTACT_FORM', 'CHAT_ZALO', 'PHONE_CALL']) {
+    observed(f, k);
+  }
+  assert.equal(f.BCT_NOTIFY, 'inferred');
+
+  // 2. Cột sidebar lọc theo khoảng giá dạng danh sách liên kết & widget WooCommerce layered nav + lịch đặt tour
+  const { f: f2 } = await detect(`
+    <aside class="shop-sidebar">
+      <div class="widget"><h3>Khoảng giá</h3>
+        <ul><li><a href="/san-pham?muc-gia=duoi-500k">Dưới 500k</a></li><li><a href="/san-pham?muc-gia=500k-1tr">500k - 1tr</a></li><li><a href="/san-pham?muc-gia=tren-1tr">Trên 1tr</a></li></ul>
+      </div>
+    </aside>
+    <div class="tour-box"><div>Số khách 2</div><div>Lịch &amp; giá ‹ THÁNG 12 / 2026 ›</div><button type="button">Đặt tour ngay</button></div>
+  `, 'https://tour.test/danh-muc-san-pham/tour-bien/');
+  observed(f2, 'FILTER');
+  observed(f2, 'BOOKING');
 });
