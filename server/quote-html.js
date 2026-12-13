@@ -62,6 +62,8 @@ export function renderCustomerQuote(v, { draft, preliminary, economy } = {}) {
   const recurring = r.recurring || [];
   return `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(v.quote_code)} – Báo giá website</title>
+<link rel="icon" type="image/png" sizes="256x256" href="/favicon.png?v=20261213b">
+<link rel="shortcut icon" href="/favicon.ico?v=20261213b">
 <style>
   :root{--ink:#14213d;--muted:#5c6577;--line:#d9dee7;--accent:#f95700;--bg:#fff}
   *{box-sizing:border-box} body{font-family:"Segoe UI",Roboto,Arial,sans-serif;color:var(--ink);background:var(--bg);margin:0;padding:28px;font-size:14px;line-height:1.5}
