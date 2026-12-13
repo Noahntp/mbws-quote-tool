@@ -36,6 +36,7 @@ export async function queueDeepScan(projectId, url, userId) {
   const r = await run("INSERT INTO deep_scans (project_id, url, status, created_by) VALUES (?,?,'queued',?)", projectId, url, userId);
   const id = Number(r.lastInsertRowid);
   await audit({ project_id: projectId, entity: 'deep_scan', entity_id: id, user_id: userId, action: 'queue', after: { url } });
+  if (!IS_SERVERLESS && !process.env.NODE_TEST_CONTEXT) setImmediate(() => { processDeepNext().catch((e) => console.error('[đếm đủ]', e.message)); });
   return { id };
 }
 
@@ -79,7 +80,13 @@ export async function processDeepNext() {
       run("UPDATE deep_scans SET progress_json=?, locked_at=datetime('now') WHERE id=? AND status='running'", JSON.stringify(p), row.id).catch(() => {});
     };
     try {
-      await deepStep(state, { budgetMs: CHUNK_MS, onProgress, log: (...a) => console.log(`[đếm đủ #${row.id}]`, ...a) });
+      await deepStep(state, {
+        budgetMs: CHUNK_MS,
+        concurrency: IS_SERVERLESS ? 6 : 10,
+        imgConcurrency: IS_SERVERLESS ? 12 : 18,
+        onProgress,
+        log: (...a) => console.log(`[đếm đủ #${row.id}]`, ...a),
+      });
     } catch (e) {
       if (e.blocked && ON_VERCEL && (await scanWorkerKnown())) {
         await run("UPDATE deep_scans SET status='queued', route='vn', locked_at=NULL, error=? WHERE id=?", `Chờ bộ quét Việt Nam: máy chủ Vercel (Mỹ) bị web chặn — ${e.message}`, row.id);

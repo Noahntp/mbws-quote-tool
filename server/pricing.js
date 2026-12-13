@@ -111,8 +111,11 @@ export function computeQuote(input) {
     if (!pk || pk.price == null) err('PACKAGE_MISSING', 'Chế độ theo bảng giá bán cần chọn gói.');
     else {
       pkgPrice = B(Math.round(Number(pk.price)));
-      if (pk.price_min != null && pk.price_max != null && (pk.price < pk.price_min || pk.price > pk.price_max))
-        warn('PACKAGE_PRICE_RANGE', `Giá gói ${pk.code} nằm ngoài khoảng niêm yết ${pk.price_min}–${pk.price_max}.`);
+      if (pk.price_min != null && pk.price_max != null && (pk.price < pk.price_min || pk.price > pk.price_max)) {
+        warn('PACKAGE_PRICE_RANGE', pk.project_custom
+          ? `Quy mô dự án (${fmt(pk.price)} ₫) vượt trần niêm yết ${fmt(pk.price_max)} ₫ của gói ${pk.code} — định giá trọn gói theo dự toán thực tế.`
+          : `Giá gói ${pk.code} nằm ngoài khoảng niêm yết ${fmt(pk.price_min)}–${fmt(pk.price_max)} ₫.`);
+      }
       if (pk.renewal_per_year) recurring.push({ title: `Phí gia hạn gói ${pk.code}`, amount: B(pk.renewal_per_year), period: 'năm' });
     }
     for (const a of input.addons || []) {

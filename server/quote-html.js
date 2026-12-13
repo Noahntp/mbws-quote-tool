@@ -24,6 +24,21 @@ ${Number(dl.quantity) !== Number(c.level) ? `<p>Mức áp dụng <b>M${esc(dl.qu
 ${economy ? `<p><b>Phương án tiết kiệm:</b> nếu dùng giao diện mẫu dựng sẵn với cùng danh mục tính năng chuẩn — gói ${esc(economy.package || '')}, giá từ <b>${vnd(economy.price)}</b> (trước thuế).</p>` : ''}`;
 }
 
+function volumesQuoteSection(s) {
+  const V = s.pricing?.volumes;
+  if (!V) return '';
+  const a = V.exact ? '' : '~';
+  const st = V.storage;
+  const srcLabel = V.exact ? 'đếm đủ toàn bộ web mẫu' : V.source === 'matbao.ws' ? 'đối chiếu khách quan theo matbao.ws' : 'ước lượng từ lượt quét web mẫu';
+  return `<h2>Số liệu khối lượng đo lường khách quan</h2>
+<p class="muted">Nguồn: ${esc(srcLabel)}${V.url ? ` (${esc(V.url)})` : ''} — ${Number(V.urls || 0).toLocaleString('vi-VN')} trang (${Number(V.templates || 0).toLocaleString('vi-VN')} mẫu trang).</p>
+<table><thead><tr><th>Chỉ số khối lượng</th><th style="text-align:right">Số đo khách quan</th><th>Ghi chú / Cách tính</th></tr></thead><tbody>
+<tr><td>Sản phẩm / Dịch vụ</td><td class="n"><b>${a}${Number(V.products || 0).toLocaleString('vi-VN')} SP</b></td><td class="muted">${V.source === 'matbao.ws' && V.own?.products != null && !V.exact ? `Công cụ tự đo: ~${Number(V.own.products).toLocaleString('vi-VN')} SP` : 'Đo từ cấu trúc danh mục sản phẩm / dịch vụ'}</td></tr>
+<tr><td>Bài viết / Tin tức SEO</td><td class="n"><b>${a}${Number(V.posts || 0).toLocaleString('vi-VN')} bài</b></td><td class="muted">${V.source === 'matbao.ws' && V.own?.posts != null && !V.exact ? `Công cụ tự đo: ~${Number(V.own.posts).toLocaleString('vi-VN')} bài` : 'Đo từ chuyên mục tin tức / blog'}</td></tr>
+${st ? `<tr><td>Dung lượng lưu trữ (Hosting)</td><td class="n"><b>${st.exact ? '' : '~'}${Number(st.gb || 0).toLocaleString('vi-VN')} GB</b></td><td class="muted">${esc(st.how || '')}</td></tr>` : ''}
+</tbody></table>`;
+}
+
 export function renderCustomerQuote(v, { draft, preliminary, economy } = {}) {
   const s = v.snapshot; const r = v.result; const p = s.project;
   const included = s.requirements.filter((x) => x.decision === 'include');
@@ -31,7 +46,11 @@ export function renderCustomerQuote(v, { draft, preliminary, economy } = {}) {
   const pkg = s.input.package;
   const rows = [];
   if (r.mode === 'package' && pkg) {
-    rows.push([`Gói ${pkg.code} – ${pkg.name}`, 'Gói website Mắt Bão WS (đầu tư ban đầu)', r.package_price]);
+    const manualInPkg = (r.lines || []).filter((l) => l.source === 'manual' && l.billing === 'package');
+    const pkgDesc = manualInPkg.length
+      ? `Gói website Mắt Bão WS (trọn gói gồm ${manualInPkg.length} phân hệ theo yêu cầu)`
+      : 'Gói website Mắt Bão WS (đầu tư ban đầu)';
+    rows.push([`Gói ${pkg.code} – ${pkg.name}`, pkgDesc, r.package_price]);
     for (const a of r.addons || []) rows.push([a.name, `${a.qty} × ${vnd(a.unit_price)}${a.reason ? ' — ' + a.reason : ''}`, a.amount]);
     if (Number(r.extras_sell) > 0) {
       const extras = [...new Set((r.lines || []).filter((l) => l.billing === 'extra').map((l) => l.title))];
@@ -57,7 +76,7 @@ export function renderCustomerQuote(v, { draft, preliminary, economy } = {}) {
 </style></head><body><div class="wrap">
 ${draft ? '<div class="draft"><b>BẢN XEM TRƯỚC — chưa được duyệt, không gửi khách.</b></div>' : ''}
 ${preliminary ? '<div class="draft"><b>BÁO GIÁ SƠ BỘ</b> — giá tham khảo theo phạm vi dưới đây; có thể điều chỉnh khi chốt yêu cầu chi tiết.</div>' : ''}
-<div class="head"><div><h1>Báo giá thiết kế website</h1><div class="muted">${esc(p.name)}</div></div>
+<div class="head"><div><img src="/logo-matbao-ws.png" alt="Mắt Bão WS" style="height:34px;width:auto;display:block;margin-bottom:8px"><h1>Báo giá thiết kế website</h1><div class="muted">${esc(p.name)}</div></div>
 <div style="text-align:right"><div><b>${esc(v.quote_code)}</b> <span class="badge">${preliminary ? 'Sơ bộ' : 'Phiên bản ' + esc(v.version)}</span></div>
 <div class="muted">Ngày lập: ${esc(String(v.created_at).slice(0, 10))}</div><div class="muted">Hiệu lực đến: <b>${esc(v.valid_until)}</b></div></div></div>
 <p>Kính gửi: <b>${esc(p.customer_name || '')}</b>${p.customer_contact ? ' — ' + esc(p.customer_contact) : ''}</p>
@@ -73,8 +92,10 @@ ${Number(r.discount_amount) > 0 ? `<tr><td>Ưu đãi</td><td class="muted">Giả
 ${recurring.length ? `<h2>Phí định kỳ (tính riêng, không gộp vào giá xây dựng)</h2><table><tbody>${recurring.map((x) => `<tr><td>${esc(x.title)}</td><td class="n">${vnd(x.amount)} / ${esc(x.period)}</td></tr>`).join('')}</tbody></table><p class="muted">Phí định kỳ chưa gồm thuế.</p>` : ''}
 
 <h2>Phạm vi bàn giao</h2>
-<ul>${included.map((x) => `<li><b>${esc(x.title)}</b>${x.quantity != null ? ` — ${esc(x.quantity)} ${esc(x.unit || '')}` : ''}${x.acceptance ? `<br><span class="muted">Tiêu chí nghiệm thu: ${esc(x.acceptance)}</span>` : ''}</li>`).join('')}</ul>
+<ul>${included.map((x) => `<li><b>${esc(x.title)}</b>${x.quantity != null ? ` — ${esc(x.quantity)} ${esc(x.unit || '')}` : ''}${x.acceptance ? `<br><span class="muted">Tiêu chí nghiệm thu: ${esc(x.acceptance)}</span>` : ''}</li>`).join('')}${(r.lines || []).filter((l) => l.source === 'manual' && l.billing === 'package').map((l) => `<li><b>${esc(l.title.replace(/^\[[^\]]+\]\s*/, ''))}</b> — Phân hệ triển khai trong gói ${esc(pkg?.code || '')}</li>`).join('')}</ul>
 ${pkg ? `<p class="muted">Quyền lợi gói ${esc(pkg.code)}: ${(pkg.highlights || []).map(esc).join('; ')}</p>` : ''}
+
+${volumesQuoteSection(s)}
 
 ${measureSection(s, economy)}
 

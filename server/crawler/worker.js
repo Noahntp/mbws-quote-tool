@@ -86,14 +86,20 @@ fs.mkdirSync(cfg.assetDir, { recursive: true });
   const root = new URL(start);
   const rootHost = root.hostname;
 
+  // Khởi động Chromium song song trong lúc đọc robots.txt & sitemap (tiết kiệm 1–3 giây khởi động)
+  const browserPromise = launchChromium().catch((e) => ({ __err: e }));
+
   // robots.txt — chỉ dẫn cho crawler, không phải giấy phép truy cập
   let robots = null;
   try {
-    const r = await safeFetchText(`${root.origin}/robots.txt`, { userAgent: UA_TOKEN });
+    const r = await safeFetchText(`${root.origin}/robots.txt`, { userAgent: UA_TOKEN, timeoutMs: 8000 });
     if (r.status === 200) { robots = parseRobots(r.text, UA_TOKEN); result.robots = { status: 'found', rules: robots.rules.length, sitemaps: robots.sitemaps }; }
     else result.robots = { status: r.status >= 500 ? 'server_error' : 'not_found', http: r.status };
   } catch (e) { result.robots = { status: 'error', error: e.message }; }
-  if (result.robots.status === 'server_error') return finish(false, 'robots.txt trả lỗi 5xx — theo RFC 9309 tạm coi như cấm toàn bộ; thử lại sau.');
+  if (result.robots.status === 'server_error') {
+    const b0 = await browserPromise; if (b0 && !b0.__err) await b0.close().catch(() => {});
+    return finish(false, 'robots.txt trả lỗi 5xx — theo RFC 9309 tạm coi như cấm toàn bộ; thử lại sau.');
+  }
 
   // Giữ 5.000 URL để chọn trang đọc; URL vượt chỉ đếm (theo nhóm mẫu, ngôn ngữ) để biết quy mô thật —
   // sitemap một tệp có thể chứa hàng chục nghìn URL (vd 21.059 URL song ngữ).
@@ -117,28 +123,35 @@ fs.mkdirSync(cfg.assetDir, { recursive: true });
   const robotsSeen = new Map(); // liên kết thấy trên trang đã đọc nhưng robots.txt không cho máy quét vào — chỉ dùng để đếm
 
   log('robots', result.robots.status);
-  // sitemap
+  // sitemap (tải song song tối đa 4 tệp / lượt, giới hạn 12 giây cho bước đọc sitemap để không treo trên web chậm)
   try {
     const candidates = robots?.sitemaps?.length ? robots.sitemaps.slice(0, 5) : [`${root.origin}/sitemap.xml`, `${root.origin}/sitemap_index.xml`, `${root.origin}/wp-sitemap.xml`];
-    let fetched = 0; const queue = [...candidates];
+    let fetched = 0; const queue = [...candidates]; const smDeadline = Date.now() + 12000;
     let childSitemaps = 0; let urlsetCount = 0; let urlsetLocs = 0; // để ước lượng quy mô thật
-    while (queue.length && fetched < 12 && timeLeft() > 50000) {
-      const sm = queue.shift();
-      if (!sameSite(sm, rootHost)) continue;
-      const r = await safeFetchText(sm, { userAgent: UA_TOKEN, maxBytes: 5_000_000 }).catch(() => null);
-      fetched++;
-      if (!r || r.status !== 200 || !/<(urlset|sitemapindex)/i.test(r.text)) continue;
-      const locs = [...r.text.matchAll(/<loc>\s*(?:<!\[CDATA\[)?\s*([^<\]]+?)\s*(?:\]\]>)?\s*<\/loc>/gi)].map((m) => m[1].trim());
-      if (/<sitemapindex/i.test(r.text)) {
-        childSitemaps += locs.length;
-        const prio = (u) => (/product|san-?pham|sanpham/i.test(u) ? 3 : /post|bai-?viet|tin-?tuc|news|blog|article/i.test(u) ? 2 : 1);
-        const sorted = [...locs].sort((a, b) => prio(b) - prio(a));
-        queue.push(...sorted.slice(0, 10));
-      } else {
-        urlsetCount++; urlsetLocs += locs.length;
-        const name = sm.split('/').pop().toLowerCase(); locs.forEach((l) => { const k = addUrl(l); if (k) sitemapOf.set(k, name); });
+    while (queue.length && fetched < 12 && Date.now() < smDeadline && timeLeft() > 50000) {
+      const batch = [];
+      while (batch.length < 4 && queue.length && fetched + batch.length < 12) {
+        const sm = queue.shift();
+        if (sameSite(sm, rootHost)) batch.push(sm);
       }
-      result.sitemap = { ...result.sitemap, status: 'found', urls: discovered.size + counted.size };
+      if (!batch.length) break;
+      fetched += batch.length;
+      const resList = await Promise.all(batch.map((sm) => safeFetchText(sm, { userAgent: UA_TOKEN, maxBytes: 5_000_000, timeoutMs: 7000 }).catch(() => null)));
+      for (let bi = 0; bi < batch.length; bi++) {
+        const sm = batch[bi]; const r = resList[bi];
+        if (!r || r.status !== 200 || !/<(urlset|sitemapindex)/i.test(r.text)) continue;
+        const locs = [...r.text.matchAll(/<loc>\s*(?:<!\[CDATA\[)?\s*([^<\]]+?)\s*(?:\]\]>)?\s*<\/loc>/gi)].map((m) => m[1].trim());
+        if (/<sitemapindex/i.test(r.text)) {
+          childSitemaps += locs.length;
+          const prio = (u) => (/product|san-?pham|sanpham/i.test(u) ? 3 : /post|bai-?viet|tin-?tuc|news|blog|article/i.test(u) ? 2 : 1);
+          const sorted = [...locs].sort((a, b) => prio(b) - prio(a));
+          queue.push(...sorted.slice(0, 10));
+        } else {
+          urlsetCount++; urlsetLocs += locs.length;
+          const name = sm.split('/').pop().toLowerCase(); locs.forEach((l) => { const k = addUrl(l); if (k) sitemapOf.set(k, name); });
+        }
+        result.sitemap = { ...result.sitemap, status: 'found', urls: discovered.size + counted.size };
+      }
     }
     if (result.sitemap.status !== 'found') result.sitemap = { status: 'not_found', urls: 0 };
     // Sitemap chính liệt kê N sitemap con mà mới đọc được vài cái → ước lượng tổng URL = N × trung bình URL/sitemap con
@@ -151,7 +164,9 @@ fs.mkdirSync(cfg.assetDir, { recursive: true });
   } catch (e) { result.sitemap = { status: 'error', error: e.message }; }
 
   log('sitemap', result.sitemap.status, discovered.size);
-  let browser = await launchChromium();
+  const resolvedBrowser = await browserPromise;
+  if (resolvedBrowser?.__err) throw resolvedBrowser.__err;
+  let browser = resolvedBrowser;
   // trần request tính theo từng tab (nhiều trang đọc song song)
   const pageReqs = new WeakMap();
   const guard = async (route) => {
@@ -172,7 +187,8 @@ fs.mkdirSync(cfg.assetDir, { recursive: true });
     if (req.resourceType() === 'media' || (LIGHT && req.resourceType() === 'font')) return route.abort();
     // chế độ nhẹ: trả ảnh 1×1 thay vì hủy — web có onerror tải lại ảnh sẽ lặp vô hạn nếu ảnh bị hủy
     if (LIGHT && req.resourceType() === 'image') return route.fulfill({ status: 200, contentType: 'image/gif', body: BLANK_GIF });
-    if (LIGHT && HEAVY_3P.test(u.hostname) && !sameSite(req.url(), rootHost)) return route.abort();
+    // luôn chặn tracker/quảng cáo/video bên thứ 3 (detectInPage đọc trực tiếp thẻ script/iframe trong HTML nên không ảnh hưởng nhận diện)
+    if (HEAVY_3P.test(u.hostname) && !sameSite(req.url(), rootHost)) return route.abort();
     return route.continue();
   };
   const mkContext = async (opts) => {
@@ -217,18 +233,19 @@ fs.mkdirSync(cfg.assetDir, { recursive: true });
       page.error = 'Trình duyệt quét không khởi động được trên máy chủ đám mây'; result.errors.push({ url, error: page.error }); result.pages.push(page); return page;
     }
     try {
-      const resp = await p.goto(url, { waitUntil: 'domcontentloaded', timeout: 25000 });
+      const isHome = template === 'home';
+      const resp = await p.goto(url, { waitUntil: 'domcontentloaded', timeout: isHome ? 22000 : 16000 });
       page.status = resp?.status() ?? null;
       if (page.status >= 400) throw new Error(`HTTP ${page.status}`);
       page.cdn = (() => { const h = resp?.headers() || {}; return h['cf-ray'] ? 'Cloudflare' : h['x-amz-cf-id'] ? 'Amazon CloudFront' : /bunnycdn/i.test(h.server || '') ? 'BunnyCDN' : h['x-fastly-request-id'] || /fastly/i.test(h['x-served-by'] || '') ? 'Fastly' : /akamai/i.test(h.server || '') || h['x-akamai-transformed'] ? 'Akamai' : h['x-cache'] && /hit/i.test(h['x-cache']) ? `CDN/cache (${h['x-cache']})` : null; })();
-      await p.waitForLoadState('networkidle', { timeout: 4000 }).catch(() => {});
+      await p.waitForLoadState('networkidle', { timeout: isHome ? 1800 : 800 }).catch(() => {});
       await p.evaluate(async (maxSteps) => {
-        const step = Math.max(400, window.innerHeight * 0.9);
-        for (let y = 0, i = 0; y < document.documentElement.scrollHeight && i < maxSteps; y += step, i++) { window.scrollTo(0, y); await new Promise((r) => setTimeout(r, 180)); }
+        const step = Math.max(500, window.innerHeight * 0.95);
+        for (let y = 0, i = 0; y < document.documentElement.scrollHeight && i < maxSteps; y += step, i++) { window.scrollTo(0, y); await new Promise((r) => setTimeout(r, 80)); }
         window.scrollTo(0, 0);
-      }, LIGHT ? 5 : 10).catch(() => {});
-      await p.waitForLoadState('networkidle', { timeout: 2500 }).catch(() => {});
-      await p.waitForTimeout(600);
+      }, LIGHT ? 4 : (isHome ? 6 : 4)).catch(() => {});
+      await p.waitForLoadState('networkidle', { timeout: isHome ? 700 : 350 }).catch(() => {});
+      await p.waitForTimeout(150);
       const finalUrl = p.url();
       if (!sameSite(finalUrl, rootHost)) throw new Error(`Chuyển hướng ra ngoài phạm vi: ${finalUrl}`);
       page.final_url = finalUrl;
@@ -250,26 +267,37 @@ fs.mkdirSync(cfg.assetDir, { recursive: true });
       if (d.generator && !result.generator) result.generator = d.generator;
       page.links_count = d.links.length;
       d.links.forEach((h) => addUrl(h, finalUrl));
-      // ảnh desktop (toàn trang, giới hạn chiều cao) + mobile — lỗi chụp ảnh KHÔNG được làm mất tính năng đã nhận diện
-      const n = String(++shot).padStart(3, '0');
-      try {
-        const dFile = path.join(cfg.assetDir, `${n}-desktop.jpg`);
-        const height = await p.evaluate((maxH) => Math.min(document.documentElement.scrollHeight, maxH), SHOT_MAX_H);
-        let bufD;
-        try { bufD = await p.screenshot({ type: 'jpeg', quality: SHOT_Q, clip: { x: 0, y: 0, width: 1366, height: Math.max(height, 900) }, fullPage: true, timeout: 15000 }); }
-        catch { bufD = await p.screenshot({ type: 'jpeg', quality: SHOT_Q, timeout: 10000 }); } // trang quá nặng: chỉ chụp màn hình đầu
-        fs.writeFileSync(dFile, bufD);
-        page.desktop = { file: path.basename(dFile), hash: sha256(bufD), viewport: '1366x900' };
-      } catch (e) { page.shot_error = e.message.split('\n')[0]; log('không chụp được ảnh', url, page.shot_error.slice(0, 120)); }
-      const pm = mobile && shot <= 6 ? await mobile.newPage() : null; // ảnh mobile cho vài trang đầu là đủ — tiết kiệm thời gian để đọc thêm trang
-      if (pm) try {
-        await pm.goto(finalUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
-        await pm.waitForLoadState('networkidle', { timeout: 4000 }).catch(() => {});
-        const bufM = await pm.screenshot({ type: 'jpeg', quality: SHOT_Q, timeout: 15000 });
-        const mFile = path.join(cfg.assetDir, `${n}-mobile.jpg`);
-        fs.writeFileSync(mFile, bufM);
-        page.mobile = { file: path.basename(mFile), hash: sha256(bufM), viewport: '390x844' };
-      } catch (e) { page.mobile_error = e.message.split('\n')[0]; } finally { await pm.close().catch(() => {}); }
+      // ảnh desktop (6 trang đầu chụp toàn trang gọn, trang 7–10 chụp màn hình đầu, sau đó bỏ chụp để tiết kiệm thời gian mà vẫn quét đủ tính năng)
+      // + ảnh mobile cho 2 trang chính chạy song song với ảnh desktop
+      const shotIdx = ++shot;
+      const n = String(shotIdx).padStart(3, '0');
+      const mobileTask = mobile && shotIdx <= 2 ? (async () => {
+        const pm = await mobile.newPage();
+        try {
+          await pm.goto(finalUrl, { waitUntil: 'domcontentloaded', timeout: 14000 });
+          await pm.waitForLoadState('networkidle', { timeout: 1200 }).catch(() => {});
+          const bufM = await pm.screenshot({ type: 'jpeg', quality: SHOT_Q, timeout: 10000 });
+          const mFile = path.join(cfg.assetDir, `${n}-mobile.jpg`);
+          fs.writeFileSync(mFile, bufM);
+          page.mobile = { file: path.basename(mFile), hash: sha256(bufM), viewport: '390x844' };
+        } catch (e) { page.mobile_error = e.message.split('\n')[0]; } finally { await pm.close().catch(() => {}); }
+      })() : null;
+      if (shotIdx <= 10) {
+        try {
+          const dFile = path.join(cfg.assetDir, `${n}-desktop.jpg`);
+          let bufD;
+          if (shotIdx <= 6) {
+            const height = await p.evaluate((maxH) => Math.min(document.documentElement.scrollHeight, maxH), SHOT_MAX_H);
+            try { bufD = await p.screenshot({ type: 'jpeg', quality: SHOT_Q, clip: { x: 0, y: 0, width: 1366, height: Math.max(height, 900) }, fullPage: true, timeout: 10000 }); }
+            catch { bufD = await p.screenshot({ type: 'jpeg', quality: SHOT_Q, timeout: 8000 }); }
+          } else {
+            bufD = await p.screenshot({ type: 'jpeg', quality: SHOT_Q, timeout: 8000 });
+          }
+          fs.writeFileSync(dFile, bufD);
+          page.desktop = { file: path.basename(dFile), hash: sha256(bufD), viewport: '1366x900' };
+        } catch (e) { page.shot_error = e.message.split('\n')[0]; log('không chụp được ảnh', url, page.shot_error.slice(0, 120)); }
+      }
+      if (mobileTask) await mobileTask;
     } catch (e) {
       page.error = e.message.split('\n')[0]; page.error_raw = page.error;
       log('lỗi trang', url, staticMode ? '(HTML tĩnh)' : '(JS)', page.error.slice(0, 200));
@@ -343,9 +371,8 @@ fs.mkdirSync(cfg.assetDir, { recursive: true });
       result.block_kind = netBlock ? 'net' : denied ? 'denied' : home?.blocked ? 'wall' : null;
       return finish(false, homeFail);
     }
-    // Đọc nhiều trang song song (máy local: 3 tab; máy chủ đám mây ít bộ nhớ: 1 tab) — trước đây đọc tuần tự ~30 giây/trang
-    // nên web lớn hết giờ sau 7–8 trang, chưa kịp mở trang chi tiết sản phẩm (nơi có nút mua, phí ship, chia sẻ, đánh giá…).
-    const CONC = LIGHT ? 1 : Math.min(3, Math.max(1, Number(cfg.concurrency) || 3));
+    // Đọc nhiều trang song song (máy local: 5 tab; máy chủ đám mây ít bộ nhớ: 1 tab) để hoàn tất quét nhanh trong ~10–25 giây
+    const CONC = LIGHT ? 1 : Math.min(5, Math.max(1, Number(cfg.concurrency) || 5));
     const pool = async (items, fn) => {
       let i = 0;
       const worker = async () => {

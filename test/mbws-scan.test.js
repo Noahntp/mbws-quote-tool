@@ -87,3 +87,82 @@ test('nhận kết quả quét kèm đánh giá matbao.ws: M, S, SP, bài, GB th
   assert.equal(quick.volumes.own.products, 10515);
   assert.equal(quick.baseline.package, 'HERO 8'); // 5.916 SP vượt HERO 7 (3.000) — giống matbao.ws
 });
+
+test('ca thật 8186.matbao.website: web kho giao diện nhỏ mà API trả S5/M4 bị hiệu chỉnh, mặc định dòng ZERO kèm lựa chọn May đo HERO', async () => {
+  const SITE = 'https://8186.matbao.website';
+  const { id } = await api('/api/projects', 'POST', { ref_urls: [SITE] });
+  const runId = (await api(`/api/projects/${id}`)).runs[0].id;
+  await run("UPDATE job_queue SET status='done' WHERE run_id=?", runId);
+  await ingest({ id: runId, project_id: id, url: `${SITE}/` }, {
+    ok: true, input: `${SITE}/`, sitemap: { status: 'not_found' }, coverage: { discovered: 23, estimated_urls: 23 },
+    discovered: [`${SITE}/`],
+    templates: [
+      { template: 'home', kind: 'home', url_count: 1 },
+      { template: 'contact', kind: 'contact', url_count: 1 },
+      { template: 'about', kind: 'about', url_count: 1 },
+      { template: 'product:list', kind: 'product', url_count: 2 },
+      { template: 'blog:list', kind: 'blog', url_count: 2 },
+      { template: 'product:detail', kind: 'product', url_count: 6, detected: 'product_detail' },
+    ],
+    metrics: { pages: 5, max_elements: 1394, max_nav_links: 28, max_languages: 0, framework: null, img_bytes: 80 * 1024 * 20, img_sized: 20 },
+    pages: [{ url: `${SITE}/`, template: 'home', captured_at: new Date().toISOString(), features: [
+      { feature: 'SEARCH', detail: 'Ô tìm kiếm', verification: 'observed' },
+      { feature: 'CONTACT_FORM', detail: '1 form liên hệ', verification: 'observed' },
+      { feature: 'BLOG', detail: '/chuyen-muc/tin-tuc', verification: 'observed' },
+      { feature: 'PRODUCT_CATALOG', detail: '6 trang chi tiết', verification: 'observed' },
+    ] }],
+    mbws: parseMbwsItem({
+      host: '8186.matbao.website', isExactScan: true, products: 30, posts: 20, pagesCount: 22, menuItems: 0,
+      sitemapLevelNum: 5, sitemap: 'S5 – Nâng cao', uxLevelNum: 4, uxUi: 'M4 – Mở rộng', hostingGb: 1, platform: 'WordPress / WooCommerce',
+    }),
+  });
+  const reqs = await all('SELECT feature, quantity, decision FROM requirements WHERE project_id=?', id);
+  const by = Object.fromEntries(reqs.map((r) => [r.feature, r]));
+  assert.equal(Number(by.PAGES.quantity), 6, 'không để API S5 thổi 23 URL thành 14 mẫu trang');
+  assert.equal(Number(by.DESIGN_LEVEL.quantity), 2, 'không để API M4 thổi web M1 thành M4');
+  assert.equal(by.DESIGN_LEVEL.decision, 'exclude', 'web kho giao diện *.matbao.website mặc định dòng ZERO');
+  const quick = await api(`/api/projects/${id}/quick`);
+  assert.equal(quick.current.package, 'ZERO 2');
+  assert.equal(quick.current.price, 2500000);
+  assert.equal(quick.extra, 0);
+  assert.ok(quick.options && quick.options.mode === 'economy', 'vẫn hiện nút chuyển qua May đo HERO');
+  assert.equal(quick.options.economy.package, 'ZERO 2');
+  assert.equal(quick.options.match.package, 'HERO 1');
+  assert.equal(quick.options.match.price, 9000000);
+});
+
+test('web ngoài nhỏ mà API matbao.ws trả M5/S5 vẫn được hiệu chỉnh: không nhảy lên HERO 5 (21tr), giữ HERO 1 (9tr) + tùy chọn Tiết kiệm ZERO', async () => {
+  const SITE = 'https://shop-nho.vn';
+  const { id } = await api('/api/projects', 'POST', { ref_urls: [SITE] });
+  const runId = (await api(`/api/projects/${id}`)).runs[0].id;
+  await run("UPDATE job_queue SET status='done' WHERE run_id=?", runId);
+  await ingest({ id: runId, project_id: id, url: `${SITE}/` }, {
+    ok: true, input: `${SITE}/`, sitemap: { status: 'found', urls: 45 }, coverage: { discovered: 45, estimated_urls: 45 },
+    discovered: [`${SITE}/`],
+    templates: [
+      { template: 'home', kind: 'home', url_count: 1 },
+      { template: 'contact', kind: 'contact', url_count: 1 },
+      { template: 'about', kind: 'about', url_count: 1 },
+      { template: 'product:list', kind: 'product', url_count: 3 },
+      { template: 'product:detail', kind: 'product', url_count: 20, detected: 'product_detail' },
+      { template: 'blog:list', kind: 'blog', url_count: 2 },
+    ],
+    metrics: { pages: 5, max_elements: 1200, max_nav_links: 22, max_languages: 0, framework: null, img_bytes: 80 * 1024 * 20, img_sized: 20 },
+    pages: [{ url: `${SITE}/`, template: 'home', captured_at: new Date().toISOString(), features: [
+      { feature: 'SEARCH', detail: 'Ô tìm kiếm', verification: 'observed' },
+      { feature: 'CONTACT_FORM', detail: '1 form', verification: 'observed' },
+      { feature: 'BLOG', detail: '/tin-tuc', verification: 'observed' },
+      { feature: 'PRODUCT_CATALOG', detail: '20 SP', verification: 'observed' },
+    ] }],
+    mbws: parseMbwsItem({
+      host: 'shop-nho.vn', isExactScan: true, products: 30, posts: 15, pagesCount: 20, menuItems: 5,
+      sitemapLevelNum: 5, sitemap: 'S5 – Nâng cao', uxLevelNum: 5, uxUi: 'M5 – Nâng cao', hostingGb: 1, platform: 'WordPress',
+    }),
+  });
+  const quick = await api(`/api/projects/${id}/quick`);
+  assert.equal(quick.current.package, 'HERO 1');
+  assert.equal(quick.current.price, 9000000);
+  assert.ok(quick.options && quick.options.mode === 'match');
+  assert.equal(quick.options.economy.package, 'ZERO 2');
+  assert.equal(quick.options.economy.price, 2500000);
+});

@@ -276,27 +276,130 @@ export function applyPackage(catalog, packagesData, ctx, lines, requirements) {
   return { lines: out, addons, coverage: cov };
 }
 
+/**
+ * Đánh giá tổng quy mô dự án khi có phân hệ lập trình đặc thù (source='manual', include!=false).
+ * Trả về null nếu không có phân hệ lập trình riêng (dùng quy tắc gói chuẩn như cũ).
+ * Khi có phân hệ lập trình riêng: "gói nào ra gói đó, không dùng gói nền + cộng ngoài gói" —
+ * tính tổng giá trị dự án (khung web chuẩn + công lập trình riêng) để xếp thẳng vào đúng gói HERO tương ứng.
+ */
+export function customProjectValuation(catalog, packagesData, { requirements, lines, rates, policy, external = [], risks = [], priceHint = null }) {
+  const activeManual = (lines || []).filter((l) => l.source === 'manual' && l.include !== false);
+  if (!activeManual.length) return null;
+
+  const qManual = computeQuote({
+    mode: 'package', rates, policy,
+    lines: activeManual.map((l) => ({ ...l, billing: 'extra' })),
+    external: [], risks, addons: [],
+    package: { code: '_BASE', price: 0 },
+  });
+  const manualSell = Number(qManual.extras_sell ?? 0);
+  if (!(manualSell > 0)) return null;
+
+  const stdLines = (lines || []).filter((l) => l.source !== 'manual');
+  const dl = (requirements || []).find((r) => r.feature === 'DESIGN_LEVEL' && r.decision === 'include');
+  const dlFeature = featureByCode(catalog, 'DESIGN_LEVEL');
+  let baseWebPrice = null;
+  for (const ctx of packageList(packagesData)) {
+    if (ctx.line.id !== 'WEB_HERO') continue;
+    const ap = applyPackage(catalog, packagesData, ctx, stdLines, requirements || []);
+    let hard = Object.values(ap.coverage).find((c) => c.hard);
+    if (!hard && dl && dlFeature) {
+      const c = coverage(catalog, packagesData, ctx, dlFeature, Number(dl.quantity || 1));
+      if (c.status === 'not_included') hard = c;
+    }
+    if (hard) continue;
+    const pPrice = packagePrice(ctx, priceHint);
+    const qBase = computeQuote({
+      mode: 'package', rates, policy, lines: ap.lines, external: [], risks: [], addons: [],
+      package: { code: ctx.pkg.code, price: pPrice, price_min: ctx.pkg.price.min, price_max: ctx.pkg.price.max },
+    });
+    const baseTotal = Number(qBase.price_list ?? pPrice);
+    if (baseWebPrice == null || baseTotal < baseWebPrice) baseWebPrice = baseTotal;
+  }
+  if (baseWebPrice == null) {
+    const h1 = findPackage(packagesData, 'HERO 1');
+    baseWebPrice = h1 ? h1.pkg.price.min : 9000000;
+  }
+
+  return {
+    targetPrice: baseWebPrice + manualSell,
+    baseWebPrice,
+    manualSell,
+    manualCount: activeManual.length,
+  };
+}
+
+/**
+ * Đối chiếu một gói cụ thể với phạm vi dự án (dùng chung cho recommendPackages, buildInput và simulatePrice).
+ * Khi dự án có phân hệ lập trình riêng (valuation != null):
+ *  - Gói ZERO không áp dụng.
+ *  - Gói HERO có trần giá thấp hơn tổng quy mô dự án không làm "gói nền" (đánh dấu ineligible).
+ *  - Gói HERO đúng phân khúc (vd 21–40tr → HERO 6, 42–60tr → HERO 7, 63–80tr+ → HERO 8) gộp trọn phân hệ vào giá gói (extras_sell = 0).
+ */
+export function resolvePackageFit(catalog, packagesData, ctx, { requirements, lines, priceHint = null, valuation = null }) {
+  const applied = applyPackage(catalog, packagesData, ctx, lines, requirements);
+  const dl = (requirements || []).find((r) => r.feature === 'DESIGN_LEVEL' && r.decision === 'include');
+  const dlFeature = featureByCode(catalog, 'DESIGN_LEVEL');
+  let hard = Object.values(applied.coverage).find((c) => c.hard);
+  if (!hard && dl && dlFeature) {
+    const c = coverage(catalog, packagesData, ctx, dlFeature, Number(dl.quantity || 1));
+    if (c.status === 'not_included') hard = c;
+  }
+  if (!valuation) {
+    return { applied, hard, price: packagePrice(ctx, priceHint), absorbed: false, project_custom: false };
+  }
+  const heroPkgs = packageList(packagesData).filter((x) => x.line.id === 'WEB_HERO');
+  const topHeroCode = heroPkgs[heroPkgs.length - 1]?.pkg.code || 'HERO 8';
+  const isTopHero = ctx.line.id === 'WEB_HERO' && ctx.pkg.code === topHeroCode;
+  if (ctx.line.id === 'WEB_ZERO') {
+    hard = hard || { status: 'not_included', hard: true, note: `Dự án có ${valuation.manualCount} phân hệ lập trình riêng — chỉ áp dụng dòng HERO, không dùng gói ZERO dựng sẵn` };
+    return { applied, hard, price: packagePrice(ctx, priceHint), absorbed: false, project_custom: false };
+  }
+  if (!isTopHero && valuation.targetPrice > ctx.pkg.price.max) {
+    hard = hard || {
+      status: 'not_included',
+      hard: true,
+      note: `Quy mô dự án (~${Math.round(valuation.targetPrice).toLocaleString('vi-VN')} ₫) vượt khung gói ${ctx.pkg.code} (tối đa ${Math.round(ctx.pkg.price.max).toLocaleString('vi-VN')} ₫)`,
+    };
+    return { applied, hard, price: packagePrice(ctx, priceHint), absorbed: false, project_custom: false };
+  }
+  // Gói HERO đạt quy mô → gộp trọn toàn bộ phân hệ yêu cầu vào chính gói này (không tách "gói nền + ngoài gói")
+  const absorbedLines = applied.lines.map((l) => (
+    l.billing === 'extra' || l.source === 'manual'
+      ? { ...l, billing: 'package', coverage_note: `Gồm trong gói ${ctx.pkg.code}` }
+      : l
+  ));
+  const lv = packageDesignLevel(ctx);
+  const hintLv = priceHint?.level || 0;
+  let floorPrice = ctx.pkg.price.min;
+  if (priceHint?.enterprise && lv === 8) floorPrice = ctx.pkg.price.max;
+  else if (priceHint && lv != null && hintLv >= lv) floorPrice = packagePrice(ctx, priceHint);
+  const price = Math.max(floorPrice, valuation.targetPrice);
+  return {
+    applied: { ...applied, lines: absorbedLines },
+    hard,
+    price,
+    absorbed: true,
+    project_custom: price > ctx.pkg.price.max,
+  };
+}
+
 /** Xếp hạng các gói ZERO/HERO theo tổng giá bán (gói + add-on + phần ngoài gói). */
 export function recommendPackages(catalog, packagesData, { requirements, lines, rates, policy, external = [], risks = [], priceHint = null }) {
   const results = [];
-  // mức may đo cần (từ đánh giá độ phức tạp web mẫu) — gói thấp hơn mức này không làm giống web mẫu được
-  const dl = requirements.find((r) => r.feature === 'DESIGN_LEVEL' && r.decision === 'include');
-  const dlFeature = featureByCode(catalog, 'DESIGN_LEVEL');
+  const valuation = customProjectValuation(catalog, packagesData, { requirements, lines, rates, policy, external, risks, priceHint });
   for (const ctx of packageList(packagesData)) {
-    const applied = applyPackage(catalog, packagesData, ctx, lines, requirements);
-    let hard = Object.values(applied.coverage).find((c) => c.hard);
-    if (!hard && dl && dlFeature) { const c = coverage(catalog, packagesData, ctx, dlFeature, Number(dl.quantity || 1)); if (c.status === 'not_included') hard = c; }
-    const price = packagePrice(ctx, priceHint);
+    const fit = resolvePackageFit(catalog, packagesData, ctx, { requirements, lines, priceHint, valuation });
     const q = computeQuote({
-      mode: 'package', rates, policy, lines: applied.lines, external, risks, addons: applied.addons,
-      package: { code: ctx.pkg.code, price, price_min: ctx.pkg.price.min, price_max: ctx.pkg.price.max, renewal_per_year: ctx.pkg.renewal_per_year },
+      mode: 'package', rates, policy, lines: fit.applied.lines, external, risks, addons: fit.applied.addons,
+      package: { code: ctx.pkg.code, price: fit.price, price_min: ctx.pkg.price.min, price_max: ctx.pkg.price.max, renewal_per_year: ctx.pkg.renewal_per_year, project_custom: fit.project_custom },
     });
-    const extras = applied.lines.filter((l) => l.billing === 'extra');
+    const extras = fit.applied.lines.filter((l) => l.billing === 'extra');
     results.push({
       code: ctx.pkg.code, name: ctx.pkg.name, line: ctx.line.id,
-      package_price: ctx.pkg.price, price_used: price, renewal_per_year: ctx.pkg.renewal_per_year,
-      eligible: !hard, blocker: hard?.note || null,
-      addons: applied.addons,
+      package_price: ctx.pkg.price, price_used: fit.price, renewal_per_year: ctx.pkg.renewal_per_year,
+      eligible: !fit.hard, blocker: fit.hard?.note || null,
+      addons: fit.applied.addons,
       extra_lines: extras.map((l) => `${l.title} ×${l.qty}${l.coverage_note ? ' — ' + l.coverage_note : ''}`),
       price_list: Number(q.price_list ?? 0), floor: Number(q.floor ?? 0), cost_total: Number(q.cost_total ?? 0),
       below_floor: q.price_list != null && q.price_list < q.floor,
@@ -313,7 +416,25 @@ export function recommendPackages(catalog, packagesData, { requirements, lines, 
       ranked.splice(ranked.indexOf(whole), 1); ranked.unshift(whole);
     }
   }
-  return { best: ranked[0] || null, ranked, ineligible: results.filter((r) => !r.eligible) };
+  // Loại các gói cấp thấp hơn bị cộng phát sinh/add-on thành ĐẮT HƠN HOẶC NGANG một gói cấp cao hơn cùng dòng
+  // (tránh cảnh bảng giá lộn xộn kiểu HERO 2 = 25,2tr đắt hơn HERO 3 = 21,8tr, hay ZERO 2 = 3,4tr đắt hơn ZERO 3 = 3tr).
+  const dominated = [];
+  const cleanRanked = [];
+  for (const r of ranked) {
+    const better = ranked.find((h) => h !== r && h.line === r.line && h.package_price.min > r.package_price.min
+      && h.extra_lines.length <= r.extra_lines.length
+      && (h.price_list <= r.price_list || (r.extra_lines.length > 0 && !h.extra_lines.length && tol > 0 && h.price_list <= r.price_list * (1 + tol / 100))));
+    if (better && r !== ranked[0]) {
+      dominated.push({
+        ...r,
+        eligible: false,
+        blocker: `Cộng phát sinh thành ${Math.round(r.price_list).toLocaleString('vi-VN')} ₫ — chọn thẳng gói ${better.code} (${Math.round(better.price_list).toLocaleString('vi-VN')} ₫) lợi hơn & nhiều quyền lợi hơn`,
+      });
+    } else {
+      cleanRanked.push(r);
+    }
+  }
+  return { best: cleanRanked[0] || null, ranked: cleanRanked, ineligible: [...results.filter((r) => !r.eligible), ...dominated] };
 }
 
 /**

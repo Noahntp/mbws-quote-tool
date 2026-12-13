@@ -433,11 +433,19 @@ test('quét chi tiết file & phân tích độ phức tạp 6 tiêu chí: phân
     assert.ok(riskCodes.has(expectedRisk), `Phải cảnh báo rủi ro ${expectedRisk}`);
   }
 
-  // Bản in báo giá gửi khách phải in kèm bảng "Cơ sở xác định mức thiết kế & độ phức tạp" theo tài liệu
+  // Bản in báo giá gửi khách phải in kèm bảng "Cơ sở xác định mức thiết kế & độ phức tạp" theo tài liệu và KHÔNG đề xuất gói ZERO
+  const qEnt = await (await fetch(`${base}/api/projects/${rEnt.id}/quick`, { headers: { 'x-user-id': '1' } })).json();
+  assert.equal(qEnt.options, null, 'dự án có phân hệ lập trình riêng / >= 25tr không được hiện phương án Tiết kiệm ZERO');
+  assert.ok(qEnt.zero_disallowed, 'phải trả về lý do ẩn dòng ZERO');
+  const recEnt = await (await fetch(`${base}/api/projects/${rEnt.id}/recommend`, { headers: { 'x-user-id': '1' } })).json();
+  assert.equal(recEnt.economy.length, 0, 'danh sách đề xuất dự án lớn/đặc thù không được kèm gói ZERO');
+  assert.ok(recEnt.ranked.every((x) => x.line === 'WEB_HERO'), 'chỉ xếp hạng dòng HERO');
+
   const html = await (await fetch(`${base}/quote/project/${rEnt.id}`, { headers: { 'x-user-id': '1' } })).text();
   assert.match(html, /Cơ sở xác định mức thiết kế/);
   assert.match(html, /RFP_TapDoan_AChau_B2B\.xlsx/);
   assert.match(html, /Phát hiện trong tài liệu/);
+  assert.doesNotMatch(html, /Phương án tiết kiệm:/, 'bản in báo giá dự án đặc thù/lớn không được đề xuất phương án tiết kiệm ZERO');
 });
 
 test('chỉnh thang điểm độ phức tạp file, quét phân tích lại file đã lưu & đưa 1-click mục đặc thù vào dự toán WBS', async () => {
@@ -479,11 +487,12 @@ test('chỉnh thang điểm độ phức tạp file, quét phân tích lại fil
   assert.equal(rescanRes.ok, true);
   assert.equal(rescanRes.analysis.complexity.score, baseScore, 'reset_overrides phải trả về đúng điểm tự động ban đầu');
 
-  // 3. Ngay khi tải file / quét lại, 2 mục đặc thù đã tự động đưa vào dòng dự toán (extras_sell > 0) để giá hợp lý ngay lập tức;
+  // 3. Ngay khi tải file / quét lại, 2 mục đặc thù đã tự động đưa vào dự toán & xếp thẳng vào gói HERO tương ứng (không tách gói nền + ngoài gói);
   //    Sale (user 1) có thể bật/tắt từng phân hệ đặc thù trên Báo giá nhanh, và Kỹ thuật (user 2) chốt sang WBS chính thức
   const pBefore = await (await fetch(`${base}/api/projects/${pid}`, { headers: { 'x-user-id': '1' } })).json();
   assert.equal(pBefore.lines.length, 2, '2 module đặc thù phải được tạo tự động trong dự toán');
-  assert.ok(pBefore.preview.extras_sell > 0, 'giá báo ban đầu phải bao gồm ngay doanh thu phần lập trình đặc thù ngoài gói');
+  assert.equal(pBefore.preview.extras_sell, 0, 'gói nào ra gói đó: phân hệ đặc thù gộp trọn vào đúng bậc gói HERO, không tách gói nền + ngoài gói');
+  assert.ok(pBefore.preview.price_net >= 15000000, `giá báo phải phản ánh cả 2 phân hệ đặc thù (thực tế ${pBefore.preview.price_net})`);
   const fullPriceWithCustom = pBefore.preview.price_net;
 
   // Sale tắt thử 1 module đặc thù → giá giảm ngay; bật lại → giá về đúng mức cũ
@@ -588,6 +597,11 @@ test('quét chuyên sâu & giá hợp lý: lọc điều khoản hợp đồng/3
   assert.ok(!dsB2b.custom_items.some((c) => /Hàng nhập|Ví dụ|Quy trình cũ/i.test(c.title)), 'không được tính tiền Giai đoạn 2, Ví dụ hoặc Quy trình cũ');
   assert.ok(dsB2b.custom_items.length >= 5 && dsB2b.custom_items.length <= 7, `phải gom gọn thành 5–7 phân hệ nghiệp vụ (thực tế ${dsB2b.custom_items.length})`);
   assert.ok(rB2b.preview.price_net >= 30000000 && rB2b.preview.price_net <= 65000000, `báo giá hệ thống B2B 6 phân hệ phải nằm trong vùng hợp lý 30–65tr (thực tế ${rB2b.preview.price_net})`);
+  // Gói nào ra gói đó: không gắn "gói nền HERO 4" cho dự án 40–60tr; phải xếp thẳng vào HERO 6 (21–40tr) hoặc HERO 7 (42–60tr)
+  const expectedB2bPkg = rB2b.preview.price_net > 40000000 ? 'HERO 7' : 'HERO 6';
+  assert.equal(rB2b.preview.package_code, expectedB2bPkg, `dự án B2B ${rB2b.preview.price_net}đ phải xếp thẳng gói ${expectedB2bPkg}, không dùng gói nền HERO 4`);
+  const pB2b = await (await fetch(`${base}/api/projects/${rB2b.id}`, { headers: { 'x-user-id': '1' } })).json();
+  assert.equal(pB2b.preview.extras_sell, 0, 'dự án B2B xếp đúng gói dự án không tách phần ngoài gói');
 
   // Ca C: Kết nối MISA eShop = kết nối phần mềm bán hàng (Omni), không phải ERP; "đồng bộ" không bị hiểu nhầm là "bỏ"
   const misa = await suggestFromDocument(catalog, { text: 'Đồng bộ sản phẩm, tồn kho, đơn hàng 2 chiều với phần mềm MISA eShop qua API, giỏ hàng, 200 sản phẩm', filename: 'misa.txt' });

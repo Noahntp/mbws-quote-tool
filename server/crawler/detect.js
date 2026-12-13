@@ -208,20 +208,43 @@ export function detectInPage() {
   // ---------- Đa ngôn ngữ ----------
   const hreflang = [...new Set(qa('link[rel=alternate][hreflang]').map((l) => (l.getAttribute('hreflang') || '').toLowerCase().split('-')[0]).filter((x) => x && x !== 'x'))];
   const LANG_TEXT = /^(en|vi|vn|ja|jp|ko|kr|zh|cn|fr|de|th|english|tiếng việt|tiếng anh|vietnamese|日本語|한국어|中文|français|deutsch)$/i;
-  const langLinks = links.filter((l) => same(l) && (LANG_TEXT.test(l.text) || /^\/(en|vi|vn|ja|jp|ko|kr|zh|cn|fr|de|th)(\/|$)|[?&](lang|language|hl)=/.test(l.path)));
-  const linkCodes = [...new Set(langLinks.map((l) => (l.path.match(/^\/([a-z]{2})(\/|$)/) || l.path.match(/[?&](?:lang|language|hl)=([a-z]{2})/) || [])[1] || l.text.toLowerCase()))];
+  const normLang = (raw) => {
+    const s = String(raw || '').trim().toLowerCase();
+    if (/^(vi|vn|tiếng việt|vietnamese)$/.test(s)) return 'vi';
+    if (/^(en|english|tiếng anh)$/.test(s)) return 'en';
+    if (/^(ja|jp|日本語)$/.test(s)) return 'ja';
+    if (/^(ko|kr|한국어)$/.test(s)) return 'ko';
+    if (/^(zh|cn|中文)$/.test(s)) return 'zh';
+    if (/^(fr|français)$/.test(s)) return 'fr';
+    if (/^(de|deutsch)$/.test(s)) return 'de';
+    if (/^th$/.test(s)) return 'th';
+    return s;
+  };
+  const isPlaceholderHref = (l) => {
+    const raw = (l.href || '').trim();
+    if (!raw || /^(#|javascript:)/i.test(raw)) {
+      // Nút chuyển ngôn ngữ dùng JS thật (data-lang / onclick có đổi ngôn ngữ) vẫn hợp lệ; thẻ <a href="#"> rỗng trên web mẫu thì không
+      return !(l.a.hasAttribute('data-lang') || l.a.hasAttribute('data-locale') || /lang|locale|googtrans/i.test(l.a.getAttribute('onclick') || ''));
+    }
+    return false;
+  };
+  const allLangLinks = links.filter((l) => same(l) && (LANG_TEXT.test(l.text) || /^\/(en|vi|vn|ja|jp|ko|kr|zh|cn|fr|de|th)(\/|$)|[?&](lang|language|hl)=/.test(l.path)));
+  const langLinks = allLangLinks.filter((l) => !isPlaceholderHref(l));
+  const linkCodes = [...new Set(langLinks.map((l) => normLang((l.path.match(/^\/([a-z]{2})(\/|$)/) || l.path.match(/[?&](?:lang|language|hl)=([a-z]{2})/) || [])[1] || l.text)).filter(Boolean))];
   // Nút chọn ngôn ngữ thường chỉ là cờ / ảnh trỏ sang ngôn ngữ KHÁC (vd trang "/" có cờ Anh → "/en/") → cộng ngôn ngữ của trang đang xem
-  const pageCode = (location.pathname.match(/^\/([a-z]{2})(\/|$)/) || [])[1] || (document.documentElement.lang || '').slice(0, 2).toLowerCase() || 'page';
+  const pageCode = normLang((location.pathname.match(/^\/([a-z]{2})(\/|$)/) || [])[1] || (document.documentElement.lang || '').slice(0, 2) || 'page');
   const langCodes = linkCodes.length && !linkCodes.includes(pageCode) ? [...linkCodes, pageCode] : linkCodes;
   if (hreflang.length > 1) add('MULTILANG', `hreflang: ${hreflang.join(', ')}`);
   else if (langLinks.length && (langCodes.length >= 2 || langLinks.some((l) => LANG_TEXT.test(l.text)))) add('MULTILANG', `Nút chuyển ngôn ngữ: ${langLinks.slice(0, 3).map((l) => l.text || l.u.pathname).join(', ')}`);
+  else if (allLangLinks.length >= 2) add('MULTILANG', `Nút chuyển ngôn ngữ chưa gắn liên kết thực tế (${allLangLinks.slice(0, 3).map((l) => l.text || l.href).join(', ')}) — sale xác nhận`, 'inferred');
 
   // ---------- Tài khoản, thành viên ----------
-  const pwd = qa('input[type=password]').find(isReal);
+  // Chỉ tính ô mật khẩu / nút đăng nhập HIỂN THỊ thật trên trang (bỏ popup đăng nhập ẩn mặc định của theme WordPress/WooCommerce/Flatsome)
+  const pwd = qa('input[type=password]').find(shown);
   const LOGIN_PATH = /(^|\/)(dang-nhap|dang-ky|login|log-in|signin|sign-in|register|signup|sign-up|my-account|tai-khoan|account|customer\/account|member)(\/|$|\?|\.)/;
   const loginLink = findLink((l) => same(l) && LOGIN_PATH.test(l.u.pathname.toLowerCase()));
   const loginText = findLink((l) => /^(đăng nhập|đăng ký|login|log in|sign in|sign up|tài khoản( của tôi)?|my account)$/i.test(l.text));
-  const loginBtn = buttons.find((e) => /^(đăng nhập|login|log in|sign in)$/i.test(label(e)));
+  const loginBtn = buttons.find((e) => shown(e) && /^(đăng nhập|login|log in|sign in)$/i.test(label(e)));
   if (pwd) add('MEMBER_LOGIN', 'Form đăng nhập (ô mật khẩu)');
   else if (loginLink) add('MEMBER_LOGIN', `Liên kết ${loginLink.u.pathname}`);
   else if (loginText && same(loginText)) add('MEMBER_LOGIN', `Liên kết "${loginText.text}"`);
@@ -259,13 +282,32 @@ export function detectInPage() {
   const orderTrack = findLink((l) => same(l) && (/(kiem-tra-don|tra-cuu-don|order-tracking|track-order|theo-doi-don)/.test(l.path) || /^(kiểm tra đơn hàng|tra cứu đơn hàng|theo dõi đơn hàng|track order)$/i.test(l.text)));
   if (orderTrack && cartObserved) add('CART', `Có trang tra cứu đơn hàng ${orderTrack.u.pathname}`);
   const BOOK_HOSTS = ['tablecheck.com', 'opentable.com', 'quandoo.com', 'resy.com', 'eatigo.com', 'pasgo.vn', 'booking.com', 'agoda.com', 'calendly.com', 'simplybook.me', 'setmore.com', 'fresha.com'];
+  const isBookingSearchForm = (f) => {
+    const act = (f.getAttribute('action') || '').toLowerCase();
+    const meta = `${f.id || ''} ${f.className || ''}`.toLowerCase();
+    const submits = qa('button[type=submit], button:not([type]), input[type=submit]', f).map(label).join(' ');
+    const hasBookSubmit = /(đặt|book|reserv|xác nhận|confirm|gửi|submit|thanh toán|checkout)/i.test(submits);
+    const hasSearchSubmit = /(tìm|search|lọc|filter|tra cứu)/i.test(submits);
+    return !hasBookSubmit && (hasSearchSubmit || /search|tim-?kiem|filter/i.test(act) || /\bsearch[-_ ]?form\b/i.test(meta));
+  };
+  const isContactTarget = (l) => {
+    const raw = (l.href || '').trim();
+    if (!raw || /^(#|javascript:|tel:|mailto:)/i.test(raw)) return true;
+    if (hostIs(l, 'zalo.me', 'm.me')) return true;
+    return /(^|\/)(lien-he|contact|contact-us|tu-van|bao-gia)(\/|$|\?|\.)/i.test(l.u?.pathname || '');
+  };
   const bookExt = findLink((l) => BOOK_HOSTS.some((h) => hostIs(l, h)));
   const bookPath = findLink((l) => same(l) && /(^|\/)(dat-ban|dat-lich|dat-cho|dat-phong|dat-hen|booking|reservations?|book-a-table|book-now)(\/|$|\?|\.)/.test(l.u.pathname.toLowerCase()));
-  const bookForm = qa('form').filter(isReal).find((f) => f.querySelector('input[type=date], input[type=time], input[type=datetime-local], input[name*=date i], input[name*=ngay i], input[name*=checkin i], input[name*=check_in i]') && /(đặt bàn|đặt lịch|đặt chỗ|đặt phòng|đặt tour|đặt vé|đặt hẹn|lưu trú|số khách|booking|reservation|reserve|book|check-?in)/i.test(f.innerText || ''));
+  const bookForm = qa('form').filter(isReal).find((f) => !isBookingSearchForm(f) && f.querySelector('input[type=date], input[type=time], input[type=datetime-local], input[name*=date i], input[name*=ngay i], input[name*=checkin i], input[name*=check_in i]') && /(đặt bàn|đặt lịch|đặt chỗ|đặt phòng|đặt tour|đặt vé|đặt hẹn|lưu trú|số khách|booking|reservation|reserve|book|check-?in)/i.test(f.innerText || ''));
   const bookSub = findLink((l) => /^(booking|reservations?|reserve|book|datban|dat-ban|datlich|dat-lich)\./.test(l.host));
-  const bookCta = findLink((l) => /^(reservations?|đặt bàn|đặt bàn ngay|đặt chỗ|đặt phòng|đặt phòng ngay|đặt tour|đặt tour ngay|đặt vé|book a table|book now|book tour|đặt lịch hẹn)$/i.test(l.text) && l.href && !/^(#|javascript:)/i.test(l.href) && !/tư vấn/i.test(l.text));
+  const bookCta = findLink((l) => /^(reservations?|đặt bàn|đặt bàn ngay|đặt chỗ|đặt phòng|đặt phòng ngay|đặt tour|đặt tour ngay|đặt vé|book a table|book now|book tour|đặt lịch hẹn)$/i.test(l.text) && !isContactTarget(l) && !/tư vấn/i.test(l.text));
   const bookBtn = buttons.find((e) => /(đặt bàn|đặt lịch|đặt chỗ|đặt phòng|đặt tour|đặt vé|đặt hẹn|booking|book now|book a table|book tour|reservation|reserve)/i.test(label(e)) && !/tư vấn/i.test(label(e)));
-  const hasBookingCalendar = bookBtn && (/(lịch\s*&\s*giá|ngày khởi hành|ngày nhận phòng|chọn ngày|số khách\s*\d)/i.test(text) || qa('[class*="calendar" i], [class*="datepicker" i], input[type=date]').some(isReal));
+  const bookBtnIsContact = bookBtn?.tagName === 'A' && (() => {
+    const href = (bookBtn.getAttribute('href') || '').trim();
+    if (!href || /^(#|javascript:|tel:|mailto:)/i.test(href)) return true;
+    try { const u = new URL(href, location.href); return /(^|\/)(lien-he|contact|contact-us|tu-van|bao-gia)(\/|$|\?|\.)/i.test(u.pathname); } catch { return false; }
+  })();
+  const hasBookingCalendar = bookBtn && !bookBtnIsContact && (/(lịch\s*&\s*giá|ngày khởi hành|ngày nhận phòng|chọn ngày|số khách\s*\d)/i.test(text) || qa('[class*="calendar" i], [class*="datepicker" i], input[type=date]').some(isReal));
   if (bookForm) add('BOOKING', `Form đặt chỗ có chọn ngày/giờ`);
   else if (bookExt) add('BOOKING', `Liên kết hệ thống đặt chỗ ${bookExt.host}`);
   else if (bookSub) add('BOOKING', `Hệ thống đặt chỗ ${bookSub.host}`);

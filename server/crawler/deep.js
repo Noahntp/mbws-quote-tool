@@ -8,7 +8,7 @@ import { safeFetchText, safeHeadSize, assertPublicUrl } from './ssrf.js';
 import { normalizeUrl, isHtmlCandidate, parseRobots, robotsAllows, classify } from './urls.js';
 
 const UA = 'MBWS-QuoteBot';
-export const DEEP_LIMITS = { maxPages: 5000, maxImages: 10000, maxTotalMs: 45 * 60 * 1000, perPathVariants: 400, throttleMs: 1500 };
+export const DEEP_LIMITS = { maxPages: 5000, maxImages: 10000, maxImgSample: 300, maxTotalMs: 45 * 60 * 1000, perPathVariants: 400, throttleMs: 1500 };
 
 const decode = (s) => String(s || '').replace(/&amp;/g, '&').replace(/&#0?38;/g, '&').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'");
 // tham số chỉ sắp xếp / lọc / thao tác → cùng nội dung với trang gốc (bỏ đi trước khi so trùng)
@@ -122,7 +122,7 @@ export function initDeepState(startUrl) {
  * Chạy một chặng (tối đa budgetMs) rồi trả về trạng thái mới. state.phase === 'done' là xong.
  * Lỗi không mở được trang chủ → ném lỗi (err.blocked = true nếu web từ chối máy quét).
  */
-export async function deepStep(state, { budgetMs = 180000, concurrency = 4, imgConcurrency = 8, limits = DEEP_LIMITS, log = () => {}, onProgress = () => {}, onPage = null,
+export async function deepStep(state, { budgetMs = 180000, concurrency = 10, imgConcurrency = 18, limits = DEEP_LIMITS, log = () => {}, onProgress = () => {}, onPage = null,
   fetchText = safeFetchText, headSize = safeHeadSize, checkUrl = assertPublicUrl } = {}) { // 3 hàm cuối: thay được khi kiểm thử
   const t0 = Date.now();
   // phần lớn tổng thời gian cho việc đọc trang, chừa ~20% để đo dung lượng ảnh
@@ -214,16 +214,23 @@ export async function deepStep(state, { budgetMs = 180000, concurrency = 4, imgC
 
     if (S.phase === 'sitemap') {
       if (!seen.size) push(S.start);
-      // mọi sitemap con (tối đa 300 tệp)
-      for (; S.sm_idx < S.sm_queue.length && S.sm_idx < 300; S.sm_idx++) {
+      // mọi sitemap con (tối đa 300 tệp, tải song song 6 tệp/lượt)
+      while (S.sm_idx < S.sm_queue.length && S.sm_idx < 300) {
         if (timeLeft(0.8) < 30000) break;
-        const raw = S.sm_queue[S.sm_idx];
-        if (hostOf(raw) !== host) continue;
-        const sm = new URL(raw); sm.protocol = origin.protocol; sm.hostname = origin.hostname;
-        const r = await fetchText(sm.toString(), { userAgent: UA, maxBytes: 15_000_000, timeoutMs: 20000 }).catch(() => null);
-        if (!r || r.status !== 200 || !/<(urlset|sitemapindex)/i.test(r.text)) continue;
-        const locs = [...r.text.matchAll(/<loc>\s*(?:<!\[CDATA\[)?\s*([^<\]]+?)\s*(?:\]\]>)?\s*<\/loc>/gi)].map((m) => decode(m[1].trim()));
-        if (/<sitemapindex/i.test(r.text)) { for (const l of locs) if (!S.sm_queue.includes(l)) S.sm_queue.push(l); } else { S.sm_urls += locs.length; locs.forEach(push); }
+        const batch = [];
+        while (batch.length < 6 && S.sm_idx < S.sm_queue.length && S.sm_idx < 300) {
+          const raw = S.sm_queue[S.sm_idx++];
+          if (hostOf(raw) !== host) continue;
+          const sm = new URL(raw); sm.protocol = origin.protocol; sm.hostname = origin.hostname;
+          batch.push(sm.toString());
+        }
+        if (!batch.length) continue;
+        const resList = await Promise.all(batch.map((u) => fetchText(u, { userAgent: UA, maxBytes: 15_000_000, timeoutMs: 15000 }).catch(() => null)));
+        for (const r of resList) {
+          if (!r || r.status !== 200 || !/<(urlset|sitemapindex)/i.test(r.text)) continue;
+          const locs = [...r.text.matchAll(/<loc>\s*(?:<!\[CDATA\[)?\s*([^<\]]+?)\s*(?:\]\]>)?\s*<\/loc>/gi)].map((m) => decode(m[1].trim()));
+          if (/<sitemapindex/i.test(r.text)) { for (const l of locs) if (!S.sm_queue.includes(l)) S.sm_queue.push(l); } else { S.sm_urls += locs.length; locs.forEach(push); }
+        }
       }
       if (S.sm_idx < S.sm_queue.length && S.sm_idx < 300 && timeLeft(0.8) > 0 && budgetMs - (Date.now() - t0) < 30000) return S; // hết chặng → chặng sau đọc tiếp sitemap
       S.phase = 'crawl';
@@ -276,15 +283,23 @@ export async function deepStep(state, { budgetMs = 180000, concurrency = 4, imgC
     }
 
     if (S.phase === 'images') {
-      // đọc kích thước file ảnh từ máy chủ (không tải ảnh về)
-      const list = [...images]; let lastBeat = 0;
+      // đọc kích thước file ảnh từ máy chủ (không tải ảnh về): web ≤ 300 ảnh đo 100%; web lớn lấy mẫu phân bố đều 300 ảnh (độ lệch ±3–5%, chạy ~4s thay vì 8 phút)
+      const allImgs = [...images];
+      const maxSample = limits.maxImgSample || 300;
+      let list = allImgs;
+      if (allImgs.length > maxSample) {
+        const step = allImgs.length / maxSample;
+        list = Array.from({ length: maxSample }, (_, i) => allImgs[Math.min(allImgs.length - 1, Math.floor(i * step))]);
+      }
+      S.img_sampled = list.length;
+      let lastBeat = 0;
       const worker = async () => {
         while (S.img_idx < list.length && timeLeft() > 10000) {
           const u = list[S.img_idx++];
           await pace();
           const n = await headSize(u, { userAgent: UA }).catch(() => null);
           if (n > 0) { S.img_bytes += n; S.img_sized++; } else if (n === 0) S.img_missing = (S.img_missing || 0) + 1;
-          if (Date.now() - lastBeat > 3000) { lastBeat = Date.now(); progress(); }
+          if (Date.now() - lastBeat > 3000) { lastBeat = Date.now(); onProgress({ phase: S.phase, pages: S.pages, queued: S.queue.length, products: products.size, posts: posts.size, images: images.size + S.img_extra, img_done: Math.min(allImgs.length, Math.round(S.img_idx * (allImgs.length / Math.max(1, list.length)))) }); }
         }
       };
       await Promise.all(Array.from({ length: imgConcurrency }, worker));
@@ -301,8 +316,11 @@ export async function deepStep(state, { budgetMs = 180000, concurrency = 4, imgC
 
 /** Kết quả gọn để lưu / hiển thị. Ảnh không đọc được kích thước tính theo cỡ trung bình của ảnh đọc được. */
 export function deepSummary(S) {
-  // ảnh hỏng (404) không tính; ảnh chưa đọc được (bị chặn, quá thời gian, vượt giới hạn) tính theo cỡ trung bình
-  const missing = S.img_missing || 0;
+  // ảnh hỏng (404) không tính; ảnh chưa đọc được (bị chặn, quá thời gian, lấy mẫu hoặc vượt giới hạn) tính theo cỡ trung bình
+  const rawMissing = S.img_missing || 0;
+  const missing = S.img_sampled > 0 && S.img_sampled < S.images.length
+    ? Math.round(rawMissing * (S.images.length / S.img_sampled))
+    : rawMissing;
   const imgCount = S.images.length + S.img_extra - missing;
   const avg = S.img_sized ? S.img_bytes / S.img_sized : 0;
   const imageBytes = Math.round(S.img_bytes + avg * Math.max(0, imgCount - S.img_sized));

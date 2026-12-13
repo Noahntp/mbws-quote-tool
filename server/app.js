@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { one, all, run, tx, audit, loadJson, activeSetting, ready, ROOT, DATA_DIR, IS_SERVERLESS, PERSISTENT, DRIVER } from './db.js';
 import { computeQuote, toJSONSafe } from './pricing.js';
-import { buildAutoLines, applyPackage, findPackage, recommendPackages, featureByCode, featureTiers, packagePrice, coverage, packageList } from './estimate.js';
+import { buildAutoLines, applyPackage, findPackage, recommendPackages, featureByCode, featureTiers, packagePrice, coverage, packageList, customProjectValuation, resolvePackageFit } from './estimate.js';
 import { normalizeDomain, domainOf } from './crawler/urls.js';
 import { renderCustomerQuote } from './quote-html.js';
 import { suggestFromBrief, suggestFromDocument } from './brief.js';
@@ -1349,20 +1349,32 @@ async function buildInput(pid) {
   const rates = rc?.data || {}; const policy = pol?.data || {};
   const external = (await all('SELECT title, amount, include FROM external_costs WHERE project_id=?', pid)).map((e) => ({ ...e, include: !!e.include }));
   const risks = (await all('SELECT title, prob_pct, impact, include FROM risks WHERE project_id=?', pid)).map((r) => ({ ...r, include: !!r.include }));
-  // Chưa chọn gói → tạm dùng gói đề xuất rẻ nhất (vẫn phải bấm "Chọn" để chốt trước khi phát hành).
+  // Chưa chọn gói → tạm dùng gói đề xuất phù hợp nhất (vẫn phải bấm "Chọn" để chốt trước khi phát hành).
+  const hint = complexityHint(pricing, reqs);
+  const valuation = mode === 'package'
+    ? customProjectValuation(catalog(), pkgData, { requirements: reqs, lines, rates, policy, external, risks, priceHint: hint })
+    : null;
   let packageCode = pricing.package_code; let autoPackage = false;
-  if (mode === 'package' && !packageCode && reqs.some((r) => r.decision === 'include')) {
-    const rec = recommendPackages(catalog(), pkgData, { requirements: reqs, lines, rates, policy, external, risks, priceHint: complexityHint(pricing, reqs) });
+  if (mode === 'package' && !packageCode && (reqs.some((r) => r.decision === 'include') || valuation)) {
+    const rec = recommendPackages(catalog(), pkgData, { requirements: reqs, lines, rates, policy, external, risks, priceHint: hint });
     if (rec.best) { packageCode = rec.best.code; autoPackage = true; }
   }
   if (mode === 'package' && packageCode) {
     const ctx = findPackage(pkgData, packageCode);
     if (ctx) {
-      applied = applyPackage(catalog(), pkgData, ctx, lines, reqs);
+      const fit = resolvePackageFit(catalog(), pkgData, ctx, { requirements: reqs, lines, priceHint: hint, valuation });
+      applied = fit.applied;
       lines = applied.lines;
       addons = applied.addons;
-      const price = !autoPackage && pricing.package_price != null && pricing.package_price !== '' ? Number(pricing.package_price) : packagePrice(ctx, complexityHint(pricing, reqs));
-      pkg = { code: ctx.pkg.code, name: ctx.pkg.name, line: ctx.line.id, price, price_min: ctx.pkg.price.min, price_max: ctx.pkg.price.max, renewal_per_year: ctx.pkg.renewal_per_year, highlights: ctx.pkg.highlights, source_url: ctx.line.source_url, auto: autoPackage };
+      const manualPrice = !autoPackage && pricing.package_price != null && pricing.package_price !== '';
+      const price = manualPrice ? Number(pricing.package_price) : fit.price;
+      pkg = {
+        code: ctx.pkg.code, name: ctx.pkg.name, line: ctx.line.id,
+        price, price_min: ctx.pkg.price.min, price_max: ctx.pkg.price.max,
+        renewal_per_year: ctx.pkg.renewal_per_year, highlights: ctx.pkg.highlights,
+        source_url: ctx.line.source_url, auto: autoPackage,
+        project_custom: !manualPrice && fit.project_custom,
+      };
     }
   }
   for (const a of pricing.extra_addons || []) addons.push(a);
@@ -1432,21 +1444,45 @@ async function simulatePrice(pid, b, reqs, { autoPackage = false } = {}) {
   const mode = b.input.mode;
   let code = mode === 'package' && !autoPackage ? b.pricing.package_code : null;
   const hint = complexityHint(b.pricing, reqs);
-  if (mode === 'package' && !code && reqs.some((r) => r.decision === 'include')) code = recommendPackages(cat, pkgData, { requirements: reqs, lines, ...common, priceHint: hint }).best?.code;
+  const valuation = mode === 'package'
+    ? customProjectValuation(cat, pkgData, { requirements: reqs, lines, ...common, priceHint: hint })
+    : null;
+  if (mode === 'package' && !code && (reqs.some((r) => r.decision === 'include') || valuation)) code = recommendPackages(cat, pkgData, { requirements: reqs, lines, ...common, priceHint: hint }).best?.code;
   let pkg = null; let addons = [];
   if (mode === 'package' && code) {
     const ctx = findPackage(pkgData, code);
-    const ap = applyPackage(cat, pkgData, ctx, lines, reqs);
-    lines = ap.lines; addons = ap.addons;
+    const fit = resolvePackageFit(cat, pkgData, ctx, { requirements: reqs, lines, priceHint: hint, valuation });
+    lines = fit.applied.lines; addons = fit.applied.addons;
     const chosen = !autoPackage && b.pricing.package_code === code && b.pricing.package_price != null && b.pricing.package_price !== '';
-    pkg = { code, name: ctx.pkg.name, price: chosen ? Number(b.pricing.package_price) : packagePrice(ctx, hint), price_min: ctx.pkg.price.min, price_max: ctx.pkg.price.max, renewal_per_year: ctx.pkg.renewal_per_year };
+    pkg = {
+      code, name: ctx.pkg.name, price: chosen ? Number(b.pricing.package_price) : fit.price,
+      price_min: ctx.pkg.price.min, price_max: ctx.pkg.price.max,
+      renewal_per_year: ctx.pkg.renewal_per_year, project_custom: !chosen && fit.project_custom,
+    };
   }
   const r = computeQuote({ mode, ...common, lines, package: pkg, addons: [...addons, ...(b.pricing.extra_addons || [])], recurring: [], discount_pct: b.input.discount_pct, risk_override: b.input.risk_override });
-  return { price: Number(r.price_net ?? 0), package: code, package_name: pkg?.name || null, ok: r.ok !== false };
+  return { price: Number(r.price_net ?? 0), package: code, package_name: pkg?.name || null, extras_sell: Number(r.extras_sell ?? 0), ok: r.ok !== false };
+}
+
+const ZERO_MAX_PROJECT_PRICE = 25000000; // Dự án >= 25 triệu hoặc có phân hệ lập trình riêng / Enterprise → không áp dụng dòng ZERO
+
+async function zeroDisallowedReason(pid, priceNet, cx) {
+  const manual = await all("SELECT id FROM estimate_lines WHERE project_id=? AND source='manual' AND include=1", pid);
+  if (manual.length > 0) {
+    return `Dự án có ${manual.length} phân hệ lập trình riêng theo yêu cầu — chỉ áp dụng dòng HERO, không dùng gói ZERO dựng sẵn.`;
+  }
+  if (cx?.enterprise) {
+    return 'Dự án quy mô Enterprise — chỉ áp dụng dòng HERO / may đo riêng, không dùng gói ZERO.';
+  }
+  if (Number(priceNet || 0) >= ZERO_MAX_PROJECT_PRICE) {
+    return `Dự án quy mô từ ${(ZERO_MAX_PROJECT_PRICE / 1e6).toLocaleString('vi-VN')} triệu trở lên — chỉ áp dụng dòng HERO (may đo), không dùng gói ZERO.`;
+  }
+  return null;
 }
 
 // Hai phương án để sale đưa khách chọn (tránh bị cho là ép giá):
 //  - "Giống web mẫu": giữ mức may đo theo bảng đo lường;  - "Tiết kiệm": đủ tính năng, giao diện mẫu dựng sẵn (bỏ mức may đo).
+//  - Dự án có phân hệ lập trình riêng / Enterprise / >= 25 tr → ẩn hoàn toàn phương án ZERO.
 async function designOptions(pid, b, current) {
   const cx = refreshAssessment(b.pricing.complexity);
   const dl = current.find((r) => r.feature === 'DESIGN_LEVEL');
@@ -1454,7 +1490,11 @@ async function designOptions(pid, b, current) {
   const level = Number(dl.quantity || cx?.level || 3);
   const set = (decision) => current.map((r) => (r.feature === 'DESIGN_LEVEL' ? { ...r, decision, quantity: level } : r));
   const m = await simulatePrice(pid, b, set('include'), { autoPackage: true });
+  const noZero = await zeroDisallowedReason(pid, m.price, cx);
+  if (noZero) return null;
   const e = await simulatePrice(pid, b, set('exclude'), { autoPackage: true });
+  // Chỉ hiện phương án Tiết kiệm khi thực sự là gói ZERO, rẻ hơn May đo, và không phải ghép quá nhiều công lập trình ngoài gói lên gói ZERO
+  if (!/^ZERO\b/i.test(e.package || '') || e.price >= m.price || (e.extras_sell > 0 && e.price > 10000000)) return null;
   return { mode: dl.decision === 'include' ? 'match' : 'economy', level, match: { price: m.price, package: m.package, package_name: m.package_name }, economy: { price: e.price, package: e.package, package_name: e.package_name } };
 }
 
@@ -1478,9 +1518,14 @@ async function planForBudget(pid, b, current, target) {
   const designLabel = (lv) => (!dl ? '' : lv ? `giao diện M${lv}` : 'giao diện mẫu dựng sẵn'); // hồ sơ không có phần làm giống web mẫu thì không ghi
   const plans = [];
 
+  const cxNow = refreshAssessment(b.pricing.complexity);
+  const curSim = await sim(current);
+  const noZero = !!(await zeroDisallowedReason(pid, curSim.price, cxNow));
+  const minLv = noZero && dl ? 1 : 0;
+
   // A: giữ đủ tính năng
   if (dl) {
-    for (let lv = curLevel; lv >= 0; lv--) {
+    for (let lv = curLevel; lv >= minLv; lv--) {
       const s = await sim(withDesign(current, lv));
       const d = discountFor(s.price);
       if (d === null || (lv === curLevel && d === 0)) continue;
@@ -1488,7 +1533,7 @@ async function planForBudget(pid, b, current, target) {
       break;
     }
   } else {
-    const s = await sim(current); const d = discountFor(s.price);
+    const s = curSim; const d = discountFor(s.price);
     if (d) plans.push({ kind: 'discount', label: `Giữ nguyên phạm vi + giảm ${d}%`, price: Math.round(s.price * (1 - d / 100)), package: s.package, removed: [], reduced: [], fits: true, apply: { level: 0, exclude: [], set_qty: {}, discount_pct: d } });
   }
   if (plans.length) return { target, plans }; // giữ được đủ tính năng thì không cần bỏ gì
@@ -1496,8 +1541,10 @@ async function planForBudget(pid, b, current, target) {
   // B: theo bậc gói
   const removable = current.filter((r) => r.decision === 'include' && r.feature && !KEEP_FEATURES.has(r.feature));
   const cands = []; const seen = new Set(); let cheapest = null;
-  for (const lv of curLevel ? [curLevel, 0] : [0]) {
+  const lvChoices = noZero ? (curLevel ? [curLevel, 1] : [1]) : (curLevel ? [curLevel, 0] : [0]);
+  for (const lv of [...new Set(lvChoices)]) {
     for (const ctx of packageList(pk)) {
+      if (noZero && ctx.line.id === 'WEB_ZERO') continue;
       const cov = (r) => { const f = featureByCode(cat, r.feature); return f ? coverage(cat, pk, ctx, f, Number(r.quantity ?? f.default_qty ?? 1)) : null; };
       const removed = removable.filter((r) => cov(r)?.status === 'not_included').map((r) => r.feature);
       const reduced = [];
@@ -1671,6 +1718,8 @@ app.get('/api/projects/:id/quick', h(async (req, res) => {
   }
   const options = await designOptions(pid, b, current);
   const officialNow = Number((await projectState(pid)).preview.price_net ?? 0);
+  const cxRefreshed = refreshAssessment(b.pricing.complexity);
+  const zeroDisallowed = await zeroDisallowedReason(pid, officialNow, cxRefreshed);
   // Gói chọn tay khác gói đề xuất → tách riêng khỏi "phát sinh theo tính năng"
   let packageChoice = null;
   if (b.pricing.package_code) {
@@ -1680,9 +1729,9 @@ app.get('/api/projects/:id/quick', h(async (req, res) => {
   const vatPct = Number(b.input.policy?.vat_pct ?? 8);
   const budgetPlan = b.p.budget && officialNow * (1 + vatPct / 100) > Number(b.p.budget) ? await planForBudget(pid, b, current, Math.floor(Number(b.p.budget) / (1 + vatPct / 100))) : null;
   res.json({
-    options, volumes: b.pricing.volumes || null, mbws: b.pricing.mbws || null, budget: b.p.budget ?? null, package_choice: packageChoice, budget_plan: budgetPlan,
+    options, zero_disallowed: zeroDisallowed, volumes: b.pricing.volumes || null, mbws: b.pricing.mbws || null, budget: b.p.budget ?? null, package_choice: packageChoice, budget_plan: budgetPlan,
     baseline: baseline ? { ...baseline, price: base.price, package: base.package, package_name: base.package_name, count: Object.keys(baseline.features || {}).filter((f) => !QTY_FEATURES.has(f)).length } : null,
-    complexity: refreshAssessment(b.pricing.complexity),
+    complexity: cxRefreshed,
     design_level: Number(b.reqs.find((r) => r.feature === 'DESIGN_LEVEL' && r.decision === 'include')?.quantity || 0) || null,
     current: { price: officialNow, package: cur.package },
     extra: base ? officialNow - base.price : null,
@@ -1707,16 +1756,31 @@ app.get('/api/projects/:id/recommend', h(async (req, res) => {
   const b = await buildInput(pid);
   const reqs = b.reqs;
   let lines = (await all('SELECT * FROM estimate_lines WHERE project_id=?', pid)).map((l) => ({ ...l, group: l.grp, include: !!l.include }));
-  if (!lines.length) lines = buildAutoLines(catalog(), reqs); // chưa sinh dự toán thì dùng định mức chuẩn để so sánh
+  if (!lines.some((l) => l.source === 'auto') && reqs.some((r) => r.decision === 'include')) {
+    lines = [...buildAutoLines(catalog(), reqs), ...lines]; // chưa sinh dự toán thì dùng định mức chuẩn để so sánh
+  }
   const pk = pkgDataWith(b.input.policy);
   const common = { lines, rates: b.input.rates, policy: b.input.policy, external: b.input.external, risks: b.input.risks };
   const rec = recommendPackages(catalog(), pk, { requirements: reqs, ...common, priceHint: complexityHint(b.pricing, reqs) });
-  // Có phần "giống web mẫu" (chỉ dòng HERO) → kèm các gói ZERO cho phương án Tiết kiệm (giao diện dựng sẵn) để sale đưa khách so sánh
-  const dl = reqs.find((r) => r.feature === 'DESIGN_LEVEL' && r.decision === 'include');
-  if (dl) {
-    const eco = reqs.map((r) => (r === dl ? { ...r, decision: 'exclude' } : r));
-    const ecoLines = buildAutoLines(catalog(), eco);
-    rec.economy = recommendPackages(catalog(), pk, { requirements: eco, ...common, lines: ecoLines, priceHint: null }).ranked.filter((x) => x.line === 'WEB_ZERO');
+  const cx = refreshAssessment(b.pricing.complexity);
+  const noZero = await zeroDisallowedReason(pid, rec.best?.price_list, cx);
+  if (noZero) {
+    rec.zero_hidden_reason = noZero;
+    rec.economy = [];
+    const zeros = rec.ranked.filter((x) => x.line === 'WEB_ZERO');
+    if (zeros.length) {
+      rec.ranked = rec.ranked.filter((x) => x.line !== 'WEB_ZERO');
+      rec.ineligible = [...rec.ineligible, ...zeros.map((x) => ({ ...x, eligible: false, blocker: noZero }))];
+      rec.best = rec.ranked[0] || null;
+    }
+  } else {
+    // Có phần "giống web mẫu" (chỉ dòng HERO) → kèm các gói ZERO cho phương án Tiết kiệm (giao diện dựng sẵn) để sale đưa khách so sánh
+    const dl = reqs.find((r) => r.feature === 'DESIGN_LEVEL' && r.decision === 'include');
+    if (dl) {
+      const eco = reqs.map((r) => (r === dl ? { ...r, decision: 'exclude' } : r));
+      const ecoLines = buildAutoLines(catalog(), eco);
+      rec.economy = recommendPackages(catalog(), pk, { requirements: eco, ...common, lines: ecoLines, priceHint: null }).ranked.filter((x) => x.line === 'WEB_ZERO');
+    }
   }
   res.json(rec);
 }));

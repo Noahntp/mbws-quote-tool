@@ -238,3 +238,38 @@ test('ca thật tuongnguyenwater: ô "Nội dung tìm kiếm" là tìm kiếm, k
   absent(f, 'CONTACT_FORM');
   absent(f, 'FILTER');
 });
+
+test('đa ngôn ngữ Tiếng Việt + English trên trang <html lang="vi"> chỉ tính 2 ngôn ngữ (1 ngôn ngữ bổ sung), không đếm trùng thành 3', async () => {
+  const pg = await browser.newPage();
+  await pg.route('**/*', (route) => (route.request().url() === 'https://bilingual.test/'
+    ? route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: '<!doctype html><html lang="vi"><body><nav><a href="/">Tiếng Việt</a><a href="/en">English</a></nav></body></html>' })
+    : route.abort()));
+  await pg.goto('https://bilingual.test/');
+  const d = await pg.evaluate(detectInPage);
+  await pg.close();
+  assert.equal(d.metrics.languages, 2, `phải đếm đúng 2 ngôn ngữ (vi + en), thực tế ${d.metrics.languages}`);
+  assert.ok(d.features.some((x) => x.feature === 'MULTILANG' && x.verification === 'observed'));
+});
+
+test('ca thật 8186.matbao.website & webdulich826: popup đăng nhập ẩn, thanh tìm tour có ngày, nút Đặt tour → /lien-he và link ngôn ngữ href="#" không được tick nhầm', async () => {
+  const { f, d } = await detect(`
+    <header>
+      <a href="/lien-he">Đặt tour ngay</a>
+      <a href="#">Tiếng Việt</a><a href="#">English</a>
+    </header>
+    <form id="search_form" class="babe-search-form" action="/search-tour">
+      <input type="text" name="date_from" placeholder="Ngày khởi hành">
+      <span>Số khách 0</span><span>Giá</span>
+      <button type="submit">Tìm kiếm</button>
+    </form>
+    <div style="display:none">
+      <form class="woocommerce-form woocommerce-form-login login">
+        <input type="text" name="username"><input type="password" name="password"><button type="submit">Đăng nhập</button>
+      </form>
+    </div>
+  `);
+  absent(f, 'MEMBER_LOGIN');
+  notTicked(f, 'BOOKING');
+  notTicked(f, 'MULTILANG');
+  assert.equal(d.metrics.languages, 0);
+});

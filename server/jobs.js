@@ -25,6 +25,7 @@ export function runDir(runId) { return path.join(DATA_DIR, 'runs', String(runId)
 export async function enqueueRun(runId) {
   await run("UPDATE analysis_runs SET status='running', error=NULL, finished_at=NULL WHERE id=?", runId);
   await run("INSERT INTO job_queue (run_id, status) VALUES (?, 'queued') ON CONFLICT(run_id) DO UPDATE SET status='queued', attempts=0, locked_at=NULL", runId);
+  if (!IS_SERVERLESS && !process.env.NODE_TEST_CONTEXT) setImmediate(() => { processNext().catch((e) => console.error('[hàng đợi]', e.message)); });
 }
 
 export async function startJobLoop() {
@@ -98,7 +99,8 @@ export async function processNext() {
     }
     const h0 = result.pages?.[0];
     console.log(`[quét] xong #${r.id}: ${result.ok ? 'ok' : 'lỗi ' + (result.fatal || '')}, ${(result.pages || []).length} trang, ${(result.discovered || []).length} URL, ${Math.round((Date.now() - t0) / 1000)}s${h0 ? ` | trang chủ: ${h0.status ?? '-'} "${(h0.title || '').slice(0, 60)}" ${h0.final_url || ''}${h0.blocked ? ' [chặn: ' + h0.blocked + ']' : ''}` : ''}`);
-    result.mbws = await mbws;
+    // Không để API matbao.ws treo quá lâu sau khi bộ quét đã xong: chờ tối đa thêm 10 giây
+    result.mbws = await Promise.race([mbws, new Promise((resolve) => setTimeout(() => resolve(null), 10000).unref?.())]);
     if (result.mbws) console.log(`[quét] #${r.id} matbao.ws: M${result.mbws.m ?? '?'} S${result.mbws.s ?? '?'}, ${result.mbws.products ?? '?'} SP, ${result.mbws.posts ?? '?'} bài, ${result.mbws.hosting_gb ?? '?'} GB`);
     await ingest(r, result);
     const st = (await one('SELECT status FROM analysis_runs WHERE id=?', job.run_id))?.status;
@@ -120,8 +122,8 @@ async function executeRun(job) {
   fs.mkdirSync(dir, { recursive: true });
   const cfg = {
     url: job.url, maxUrls: IS_SERVERLESS ? Math.min(job.max_urls, 10) : job.max_urls, budgetMs: BUDGET_MS,
-    // ảnh lưu vào CSDL dùng chung (Vercel, bộ quét Việt Nam, Postgres) → giới hạn chiều cao để không đầy dung lượng
-    assetDir: dir, outFile: path.join(dir, 'result.json'), shotMaxHeight: IS_SERVERLESS ? 2500 : IS_PG || process.env.SCAN_WORKER ? 3000 : 6000, shotQuality: IS_PG || IS_SERVERLESS ? 45 : 55,
+    // ảnh lưu vào CSDL dùng chung (Vercel, bộ quét Việt Nam, Postgres) → giới hạn chiều cao để chụp nhanh & gọn dung lượng
+    assetDir: dir, outFile: path.join(dir, 'result.json'), shotMaxHeight: IS_SERVERLESS ? 2500 : 3600, shotQuality: IS_PG || IS_SERVERLESS ? 45 : 55,
   };
   if (IS_SERVERLESS || process.env.CRAWLER_IN_PROCESS === '1') {
     const { runSurvey } = await import('./crawler/worker.js');
@@ -161,16 +163,29 @@ const RANK = { observed: 3, client: 3, inferred: 2, unverified: 1 };
 const touchedBySale = async (reqId) => !!(await one("SELECT 1 AS x FROM audit_log WHERE entity='requirement' AND entity_id=? AND user_id IS NOT NULL LIMIT 1", reqId));
 // Khối lượng tự điền từ web mẫu (sale sửa được; số sale nhập không bị lần quét sau ghi đè)
 const AUTO_QTY = ['PAGES', 'DATA_PRODUCTS', 'DATA_POSTS', 'HOSTING_STORAGE'];
+// Tên miền kho giao diện dựng sẵn của chính Mắt Bão WS (vd 8186.matbao.website, webdulich826.mbws.vn)
+const isMbwsGalleryHost = (u) => /^[^.]+\.(matbao\.website|mbws\.vn)$/i.test(domainOf(u || '') || '');
+// Tính năng chỉ có sẵn từ dòng HERO trở lên (dòng ZERO không có sẵn)
+const HERO_ONLY_FEATURES = new Set([
+  'MULTILANG', 'BOOKING', 'LOYALTY', 'LANDING', 'TRACKING', 'OMNI_CONTENT',
+  'AI_ASSISTANT', 'INTERNATIONAL', 'ERP_INTEGRATION', 'PAYMENT_INTL',
+  'QR_GAME', 'BRAND_STORY', 'LIVE_TRAINING', 'CACHE_CDN', 'SHIPPING',
+]);
 
 // Phạm vi của web mẫu = tính năng THẤY RÕ trên web (dẫn chứng observed) + số mẫu trang đếm được.
 // Tính năng khách thêm từ mô tả hay tick tay sau đó là phần PHÁT SINH so với giá gốc này.
 export async function baselineFromEvidence(projectId) {
-  const runIds = (await all('SELECT MAX(id) AS id FROM analysis_runs WHERE project_id=? GROUP BY url', projectId)).map((r) => Number(r.id)).filter(Boolean);
+  const runRows = await all('SELECT MAX(id) AS id, url FROM analysis_runs WHERE project_id=? GROUP BY url', projectId);
+  const runIds = runRows.map((r) => Number(r.id)).filter(Boolean);
   if (!runIds.length) return {};
   const inRuns = `run_id IN (${runIds.map(() => '?').join(',')})`;
   const seen = new Set((await all(`SELECT DISTINCT feature FROM evidence WHERE project_id=? AND ${inRuns} AND verification='observed' AND feature IS NOT NULL`, projectId, ...runIds)).map((r) => r.feature));
   for (const f of AUTO_QTY) if (await one(`SELECT 1 AS x FROM evidence WHERE project_id=? AND ${inRuns} AND feature=?`, projectId, ...runIds, f)) seen.add(f); // khối lượng web mẫu
-  if (await one(`SELECT 1 AS x FROM evidence WHERE project_id=? AND ${inRuns} AND kind='complexity'`, projectId, ...runIds)) seen.add('DESIGN_LEVEL'); // mức may đo theo độ phức tạp web mẫu
+  const galleryOnly = runRows.length > 0 && runRows.every((r) => isMbwsGalleryHost(r.url));
+  const dlRow = galleryOnly ? await one("SELECT decision FROM requirements WHERE project_id=? AND feature='DESIGN_LEVEL'", projectId) : null;
+  if (await one(`SELECT 1 AS x FROM evidence WHERE project_id=? AND ${inRuns} AND kind='complexity'`, projectId, ...runIds)) {
+    if (!(galleryOnly && dlRow?.decision === 'exclude')) seen.add('DESIGN_LEVEL'); // mức may đo theo độ phức tạp web mẫu (trừ web kho giao diện ZERO mặc định)
+  }
   const features = {};
   for (const r of await all('SELECT feature, quantity FROM requirements WHERE project_id=? AND feature IS NOT NULL', projectId)) if (seen.has(r.feature)) features[r.feature] = r.quantity ?? 1;
   return features;
@@ -361,8 +376,17 @@ export async function ingest(job, res) {
     if (mb?.posts > 0) await fromMbws('DATA_POSTS', mb.posts, 'volume', `~${n0(mb.posts)} bài viết theo matbao.ws (công cụ tự đếm ~${n0(own.posts)})`);
     if (mb?.hosting_gb > 0) await fromMbws('HOSTING_STORAGE', mb.hosting_gb, 'storage', `~${n0(mb.hosting_gb)} GB dữ liệu theo matbao.ws${own.gb != null ? ` (công cụ dự đoán ~${n0(own.gb)} GB)` : ''}`);
     // bố cục S quyết định gói qua sức chứa mẫu trang của cấp đó (giống ô "Bố cục (Sitemap)" trên matbao.ws)
+    // Bảo vệ chống đội gói: web thực tế nhỏ (< 200 URL, <= 300 SP, <= 500 bài) mà API trả S5–S8 vượt xa số nhóm mẫu trang đo được (hoặc không đọc được menu) → giữ số đo thực tế.
     const sCap = mb?.s ? catalog.sitemap_capacity?.[String(mb.s)] : null;
-    if (sCap) await fromMbws('PAGES', sCap, 'templates', `Bố cục ${mb.s_label || 'S' + mb.s} theo matbao.ws${mb.pages ? ` (~${n0(mb.pages)} trang)` : ''} → tính ${sCap} mẫu trang theo sức chứa cấp S${mb.s}${own.pages ? `; công cụ đếm ${own.pages} nhóm mẫu trang` : ''}`);
+    const isSmallCrawledSite = totalUrls > 0 && totalUrls < 200 && (mb?.products || 0) <= 300 && (mb?.posts || 0) <= 500;
+    const mbSitemapInflated = !!(sCap && isSmallCrawledSite && own.pages > 0
+      && (sCap > Math.max(own.pages + 4, 10) || (mb.menu === 0 && sCap > own.pages + 2)));
+    if (sCap && !mbSitemapInflated) {
+      await fromMbws('PAGES', sCap, 'templates', `Bố cục ${mb.s_label || 'S' + mb.s} theo matbao.ws${mb.pages ? ` (~${n0(mb.pages)} trang)` : ''} → tính ${sCap} mẫu trang theo sức chứa cấp S${mb.s}${own.pages ? `; công cụ đếm ${own.pages} nhóm mẫu trang` : ''}`);
+    } else if (sCap && mbSitemapInflated) {
+      const cappedPages = Math.min(sCap, Math.max(own.pages, 6));
+      await fromMbws('PAGES', cappedPages, 'templates', `matbao.ws trả ${mb.s_label || 'S' + mb.s}${mb.pages ? ` (~${n0(mb.pages)} trang)` : ''}, nhưng web thực tế nhỏ (${n0(totalUrls)} URL, ${own.pages} nhóm mẫu trang${mb.menu === 0 ? ', không đọc được menu' : ''}) → giữ ${cappedPages} mẫu trang để tránh đội gói`);
+    }
     let volumes = {
       urls: totalUrls, templates: quantities.PAGES ?? null,
       products: mb?.products > 0 ? mb.products : prodCount || 0, posts: mb?.posts > 0 ? mb.posts : postCount || 0,
@@ -391,12 +415,34 @@ export async function ingest(job, res) {
       featureEv.DESIGN_LEVEL = { codes: [code], best: 'inferred' };
       quantities.DESIGN_LEVEL = complexity.level;
     }
-    // mức giao diện M của matbao.ws thay cho bảng đo của công cụ (bảng đo vẫn giữ để sale xem / chỉnh)
+    // mức giao diện M của matbao.ws thay cho bảng đo của công cụ (bảng đo vẫn giữ để sale xem / chỉnh),
+    // nhưng không để đội quá +1 bậc so với bảng đo thực tế (tránh web nhỏ M1/M2 bị API đẩy lên M4/M5 thành gói 21 triệu)
     if (mb?.m) {
-      const code = await addEv({ url: res.input, kind: 'complexity', feature: 'DESIGN_LEVEL', verification: 'inferred',
-        detail: `Giao diện ${mb.m_label || 'M' + mb.m} theo matbao.ws${complexity ? ` (bảng đo của công cụ: M${complexity.level})` : ''}` });
+      const effectiveM = complexity ? Math.min(mb.m, Math.min(8, complexity.level + 1)) : mb.m;
+      const detail = effectiveM < mb.m
+        ? `matbao.ws trả giao diện ${mb.m_label || 'M' + mb.m}, nhưng bảng đo thực tế từ web mẫu chỉ ở mức M${complexity.level} (${complexity.score}/${complexity.max} điểm) → hiệu chỉnh về M${effectiveM} để tránh đội giá`
+        : `Giao diện ${mb.m_label || 'M' + mb.m} theo matbao.ws${complexity ? ` (bảng đo của công cụ: M${complexity.level})` : ''}`;
+      const code = await addEv({ url: res.input, kind: 'complexity', feature: 'DESIGN_LEVEL', verification: 'inferred', detail });
       featureEv.DESIGN_LEVEL = { codes: [code, ...(featureEv.DESIGN_LEVEL?.codes || [])], best: 'inferred' };
-      quantities.DESIGN_LEVEL = mb.m;
+      quantities.DESIGN_LEVEL = effectiveM;
+    }
+
+    // Web mẫu thuộc kho giao diện dựng sẵn của Mắt Bão WS (*.matbao.website, *.mbws.vn) và toàn bộ tính năng/khối lượng nằm gọn trong dòng ZERO
+    // → mặc định báo giá theo dòng ZERO (giao diện mẫu dựng sẵn 2–7 triệu); sale có thể chuyển 1 chạm sang "May đo" (HERO) nếu khách muốn thiết kế tùy biến riêng.
+    const isGalleryTemplate = res.ok && isMbwsGalleryHost(job.url);
+    const hasHeroOnlyObserved = Object.entries(featureEv).some(([feat, ev]) => ev.best === 'observed' && HERO_ONLY_FEATURES.has(feat));
+    const fitsZeroTemplate = isGalleryTemplate
+      && !hasHeroOnlyObserved
+      && (quantities.PAGES || 0) <= 10
+      && (quantities.DATA_PRODUCTS || 0) <= 240
+      && (quantities.DATA_POSTS || 0) <= 600
+      && (quantities.HOSTING_STORAGE || 0) <= 3.5;
+    if (fitsZeroTemplate) {
+      await addEv({
+        url: res.input, kind: 'note',
+        detail: `Web mẫu thuộc kho giao diện dựng sẵn của Mắt Bão WS (${domainOf(job.url)}) và các tính năng đều nằm trong dòng ZERO → mặc định báo giá theo dòng ZERO (2–7 triệu); chuyển sang "May đo" nếu khách muốn thiết kế riêng dòng HERO.`,
+        verification: 'observed',
+      });
     }
 
     // Yêu cầu: cập nhật dẫn chứng nếu đã có, tạo mới (thấy rõ → tick sẵn; suy luận → chờ quyết định)
@@ -410,8 +456,13 @@ export async function ingest(job, res) {
         // quét lại: mức may đo theo đánh giá mới, trừ khi người dùng đã tự chỉnh
         // khối lượng (mẫu trang, sản phẩm, bài viết, dung lượng) theo lần quét mới, trừ khi sale đã tự nhập số
         if (AUTO_QTY.includes(feature) && existing.source_kind !== 'client' && quantities[feature] != null) await run('UPDATE requirements SET quantity=?, decision=? WHERE id=?', quantities[feature], existing.decision === 'pending' ? 'include' : existing.decision, existing.id);
-        // (giữ lựa chọn "Tiết kiệm" = đã bỏ mức may đo; chỉ bật lại nếu đang chờ quyết định)
-        if (feature === 'DESIGN_LEVEL' && existing.source_kind !== 'client') await run('UPDATE requirements SET quantity=?, decision=? WHERE id=?', quantities.DESIGN_LEVEL, existing.decision === 'pending' ? 'include' : existing.decision, existing.id);
+        // (giữ lựa chọn "Tiết kiệm" = đã bỏ mức may đo; chỉ bật lại nếu đang chờ quyết định; web kho giao diện ZERO giữ exclude nếu sale chưa tự bật)
+        if (feature === 'DESIGN_LEVEL' && existing.source_kind !== 'client') {
+          const nextDec = fitsZeroTemplate && !(await touchedBySale(existing.id))
+            ? 'exclude'
+            : (existing.decision === 'pending' ? 'include' : existing.decision);
+          await run('UPDATE requirements SET quantity=?, decision=? WHERE id=?', quantities.DESIGN_LEVEL, nextDec, existing.id);
+        }
         if (!AUTO_QTY.includes(feature) && feature !== 'DESIGN_LEVEL' && existing.source_kind !== 'client' && !(await touchedBySale(existing.id))) {
           if (ev.best === 'observed' && existing.decision === 'pending') await run("UPDATE requirements SET decision='include', source_kind='observed' WHERE id=?", existing.id);
           else if (ev.best !== 'observed' && existing.decision === 'include' && existing.source_kind === 'observed') await run("UPDATE requirements SET decision='pending', source_kind='inferred' WHERE id=?", existing.id);
@@ -420,9 +471,12 @@ export async function ingest(job, res) {
       }
       const code = await nextCode('requirements', job.project_id, 'R');
       const qty = quantities[feature] ?? f.default_qty ?? 1;
-      const autoInclude = ev.best === 'observed' || AUTO_QTY.includes(feature) || feature === 'DESIGN_LEVEL';
+      const autoInclude = feature === 'DESIGN_LEVEL'
+        ? !fitsZeroTemplate
+        : (ev.best === 'observed' || AUTO_QTY.includes(feature));
+      const initialDecision = feature === 'DESIGN_LEVEL' && fitsZeroTemplate ? 'exclude' : (autoInclude ? 'include' : 'pending');
       const r = await run(`INSERT INTO requirements (project_id, code, feature, title, source_kind, evidence_codes, decision, quantity, unit) VALUES (?,?,?,?,?,?,?,?,?)`,
-        job.project_id, code, feature, f.title, ev.best === 'observed' ? 'observed' : 'inferred', JSON.stringify(ev.codes), autoInclude ? 'include' : 'pending', qty, f.unit);
+        job.project_id, code, feature, f.title, ev.best === 'observed' ? 'observed' : 'inferred', JSON.stringify(ev.codes), initialDecision, qty, f.unit);
       for (const q of f.questions || []) {
         await run('INSERT INTO questions (project_id, code, requirement_id, text, blocking) VALUES (?,?,?,?,?)', job.project_id, await nextCode('questions', job.project_id, 'Q'), Number(r.lastInsertRowid), q.text, q.blocking ? 1 : 0);
       }
