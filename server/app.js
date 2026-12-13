@@ -62,6 +62,8 @@ app.use((req, res, next) => (/^\/(api|quote)\//.test(req.path) ? refreshPackages
 // Phiên bản thử nghiệm: chọn người dùng qua header X-User-Id. Khi đưa vào core admin, thay bằng đăng nhập của core.
 const PERMS = {
   'project.edit': ['sales', 'tech', 'admin'],
+  'project.archive': ['sales', 'tech', 'pricing_manager', 'admin'],
+  'project.delete': ['sales', 'tech', 'pricing_manager', 'admin'],
   'survey.run': ['sales', 'tech', 'admin'],
   'requirement.decide': ['sales', 'admin'],
   'requirement.edit': ['sales', 'tech', 'admin'],
@@ -165,10 +167,68 @@ app.post('/api/packages/sync', h(async (req, res) => {
 // ---------- Hồ sơ ----------
 const STATUS_LABEL = { draft: 'Nháp', clarify: 'Cần làm rõ', estimating: 'Dự toán', pending: 'Chờ duyệt', approved: 'Đã duyệt' };
 
+async function nextProjectCode() {
+  const prefix = `HS${new Date().toISOString().slice(2, 7).replace('-', '')}-`;
+  const rows = await all('SELECT code FROM projects WHERE code LIKE ?', `${prefix}%`);
+  const maxSeq = rows.reduce((m, r) => Math.max(m, Number(String(r.code || '').slice(prefix.length)) || 0), 0);
+  const maxId = Number((await one('SELECT COALESCE(MAX(id), 0) AS m FROM projects'))?.m || 0);
+  let seq = Math.max(maxSeq, maxId) + 1;
+  while (await one('SELECT 1 AS x FROM projects WHERE code=?', `${prefix}${String(seq).padStart(3, '0')}`)) seq++;
+  return `${prefix}${String(seq).padStart(3, '0')}`;
+}
+
+async function deleteProjectCompletely(pid, user) {
+  let deletedProject = null;
+  let runIds = [];
+  await tx(async () => {
+    const p = await one('SELECT id, code, name, customer_name FROM projects WHERE id=?', pid);
+    if (!p) throw new HttpError(404, 'Không tìm thấy báo giá');
+    deletedProject = p;
+    runIds = (await all('SELECT id FROM analysis_runs WHERE project_id=?', pid)).map((r) => Number(r.id));
+    await run('DELETE FROM assets WHERE path LIKE ?', `files/${pid}/%`);
+    for (const rid of runIds) {
+      await run('DELETE FROM assets WHERE path LIKE ?', `runs/${rid}/%`);
+      await run('DELETE FROM job_queue WHERE run_id=?', rid);
+    }
+    await run('DELETE FROM actuals WHERE project_id=?', pid);
+    await run('DELETE FROM quote_versions WHERE project_id=?', pid);
+    await run('DELETE FROM estimate_lines WHERE project_id=?', pid);
+    await run('DELETE FROM questions WHERE project_id=?', pid);
+    await run('DELETE FROM requirements WHERE project_id=?', pid);
+    await run('DELETE FROM evidence WHERE project_id=?', pid);
+    await run('DELETE FROM analysis_runs WHERE project_id=?', pid);
+    await run('DELETE FROM deep_scans WHERE project_id=?', pid);
+    await run('DELETE FROM project_files WHERE project_id=?', pid);
+    await run('DELETE FROM refs WHERE project_id=?', pid);
+    await run('DELETE FROM risks WHERE project_id=?', pid);
+    await run('DELETE FROM external_costs WHERE project_id=?', pid);
+    await run('DELETE FROM projects WHERE id=?', pid);
+    await audit({
+      project_id: pid,
+      entity: 'project',
+      entity_id: pid,
+      user_id: user.id,
+      action: 'delete',
+      before: { code: p.code, name: p.name, customer_name: p.customer_name },
+    });
+  });
+  if (!IS_SERVERLESS) {
+    for (const rid of runIds) {
+      try { fs.rmSync(path.join(DATA_DIR, 'runs', String(rid)), { recursive: true, force: true }); } catch {}
+    }
+  }
+  return deletedProject;
+}
+
 app.get('/api/projects', h(async (req, res) => {
-  const rows = await all('SELECT p.*, u.name owner_name FROM projects p LEFT JOIN users u ON u.id=p.owner_id ORDER BY p.updated_at DESC');
+  const mode = req.query.include_archived === '1' ? 'all' : req.query.archived === '1' ? 'archived' : 'active';
+  const where = mode === 'all' ? '' : mode === 'archived' ? 'WHERE p.archived_at IS NOT NULL' : 'WHERE p.archived_at IS NULL';
+  const rows = await all(`SELECT p.*, u.name owner_name FROM projects p LEFT JOIN users u ON u.id=p.owner_id ${where} ORDER BY p.updated_at DESC`);
   const out = [];
-  for (const p of rows) { const st = await projectState(p.id); out.push({ ...p, pricing_json: undefined, status: st.status, status_label: STATUS_LABEL[st.status], price_net: st.preview?.price_net ?? null }); }
+  for (const p of rows) {
+    const st = await projectState(p.id);
+    out.push({ ...p, is_archived: !!p.archived_at, pricing_json: undefined, status: st.status, status_label: STATUS_LABEL[st.status], price_net: st.preview?.price_net ?? null });
+  }
   res.json(out);
 }));
 
@@ -183,8 +243,7 @@ app.post('/api/projects', h(async (req, res) => {
   b.name = (b.name || '').trim() || (firstUrl ? domainOf(firstUrl) : '') || (b.customer_name || '').trim() || 'Báo giá mới';
   const pol = parseSetting(await activeSetting('policy'));
   const id = await tx(async () => {
-    const n = Number((await one('SELECT COUNT(*) n FROM projects')).n) + 1;
-    const code = `HS${new Date().toISOString().slice(2, 7).replace('-', '')}-${String(n).padStart(3, '0')}`;
+    const code = await nextProjectCode();
     const r = await run(`INSERT INTO projects (code, name, customer_name, customer_contact, project_type, site_kind, brief, budget, owner_id, pricing_json) VALUES (?,?,?,?,?,?,?,?,?,?)`,
       code, b.name, b.customer_name || null, b.customer_contact || null, b.project_type || 'new', b.site_kind || 'catalog', b.brief || null, b.budget ? Number(b.budget) : null, req.user.id,
       JSON.stringify({ mode: 'package', package_code: null, package_price: null, discount_pct: 0, extra_addons: [], recurring: [], risk_override: {}, valid_days: pol?.data.quote_valid_days ?? 30, payment_terms: pol?.data.default_payment_terms || '' }));
@@ -607,8 +666,7 @@ app.post('/api/projects/from-file', h(async (req, res) => {
   const pol = parseSetting(await activeSetting('policy'));
 
   const id = await tx(async () => {
-    const n = Number((await one('SELECT COUNT(*) n FROM projects')).n) + 1;
-    const code = `HS${new Date().toISOString().slice(2, 7).replace('-', '')}-${String(n).padStart(3, '0')}`;
+    const code = await nextProjectCode();
     const r = await run(
       'INSERT INTO projects (code, name, customer_name, customer_contact, project_type, site_kind, brief, budget, owner_id, pricing_json) VALUES (?,?,?,?,?,?,?,?,?,?)',
       code, projName, custName, custContact, fields.project_type || 'new', fields.site_kind || 'catalog', userBrief || null, budget, req.user.id,
@@ -973,6 +1031,70 @@ app.put('/api/projects/:id', h(async (req, res) => {
   res.json({ ok: true });
 }));
 const pick = (o, keys) => Object.fromEntries(keys.filter((k) => k in o).map((k) => [k, o[k]]));
+
+app.post('/api/projects/:id/archive', h(async (req, res) => {
+  need(req, 'project.archive');
+  const pid = Number(req.params.id);
+  const archived = req.body?.archived !== false;
+  let updated;
+  await tx(async () => {
+    const p = await one('SELECT id, code, name, archived_at FROM projects WHERE id=?', pid);
+    if (!p) throw new HttpError(404, 'Không tìm thấy báo giá');
+    if (archived) {
+      await run("UPDATE projects SET archived_at=COALESCE(archived_at, datetime('now')), updated_at=datetime('now') WHERE id=?", pid);
+    } else {
+      await run("UPDATE projects SET archived_at=NULL, updated_at=datetime('now') WHERE id=?", pid);
+    }
+    updated = await one('SELECT id, code, name, archived_at FROM projects WHERE id=?', pid);
+    await audit({
+      project_id: pid,
+      entity: 'project',
+      entity_id: pid,
+      user_id: req.user.id,
+      action: archived ? 'archive' : 'unarchive',
+      before: { archived_at: p.archived_at },
+      after: { archived_at: updated.archived_at },
+    });
+  });
+  res.json({ ok: true, id: pid, archived: !!updated.archived_at, archived_at: updated.archived_at });
+}));
+
+app.delete('/api/projects/:id', h(async (req, res) => {
+  need(req, 'project.delete');
+  const pid = Number(req.params.id);
+  const p = await deleteProjectCompletely(pid, req.user);
+  res.json({ ok: true, deleted: pid, code: p.code, name: p.name });
+}));
+
+app.post('/api/projects/bulk-action', h(async (req, res) => {
+  const action = String(req.body?.action || '');
+  if (!['archive', 'unarchive', 'delete'].includes(action)) throw new HttpError(400, 'Hành động không hợp lệ');
+  need(req, action === 'delete' ? 'project.delete' : 'project.archive');
+  const ids = [...new Set((Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  if (!ids.length) throw new HttpError(400, 'Chưa chọn báo giá nào');
+  let count = 0;
+  if (action === 'delete') {
+    for (const pid of ids) {
+      const exists = await one('SELECT id FROM projects WHERE id=?', pid);
+      if (!exists) continue;
+      await deleteProjectCompletely(pid, req.user);
+      count++;
+    }
+  } else {
+    const toArchive = action === 'archive';
+    await tx(async () => {
+      for (const pid of ids) {
+        const p = await one('SELECT id, archived_at FROM projects WHERE id=?', pid);
+        if (!p) continue;
+        if (toArchive) await run("UPDATE projects SET archived_at=COALESCE(archived_at, datetime('now')), updated_at=datetime('now') WHERE id=?", pid);
+        else await run("UPDATE projects SET archived_at=NULL, updated_at=datetime('now') WHERE id=?", pid);
+        await audit({ project_id: pid, entity: 'project', entity_id: pid, user_id: req.user.id, action, before: { archived_at: p.archived_at } });
+        count++;
+      }
+    });
+  }
+  res.json({ ok: true, action, count });
+}));
 
 // ---------- Web tham khảo & khảo sát ----------
 app.post('/api/projects/:id/refs', h(async (req, res) => {
@@ -1555,7 +1677,7 @@ app.get('/api/projects/:id/quick', h(async (req, res) => {
     const auto = await simulatePrice(pid, b, current, { autoPackage: true });
     if (auto.package && auto.package !== b.pricing.package_code) packageChoice = { manual: b.pricing.package_code, auto: auto.package, auto_price: auto.price, diff: officialNow - auto.price };
   }
-  const vatPct = Number(b.input.policy?.vat_pct ?? 10);
+  const vatPct = Number(b.input.policy?.vat_pct ?? 8);
   const budgetPlan = b.p.budget && officialNow * (1 + vatPct / 100) > Number(b.p.budget) ? await planForBudget(pid, b, current, Math.floor(Number(b.p.budget) / (1 + vatPct / 100))) : null;
   res.json({
     options, volumes: b.pricing.volumes || null, mbws: b.pricing.mbws || null, budget: b.p.budget ?? null, package_choice: packageChoice, budget_plan: budgetPlan,
@@ -1634,6 +1756,20 @@ async function getVersion(id) {
   return { ...v, snapshot: JSON.parse(v.snapshot_json), result: JSON.parse(v.result_json), snapshot_json: undefined, result_json: undefined };
 }
 app.get('/api/versions/:id', h(async (req, res) => res.json(await getVersion(Number(req.params.id)))));
+
+app.delete('/api/versions/:id', h(async (req, res) => {
+  need(req, 'version.create');
+  const vid = Number(req.params.id);
+  const v = await one('SELECT id, project_id, version, quote_code, status FROM quote_versions WHERE id=?', vid);
+  if (!v) throw new HttpError(404, 'Không tìm thấy phiên bản báo giá');
+  if (!['draft', 'rejected'].includes(v.status)) throw new HttpError(409, 'Chỉ được xóa phiên bản Nháp hoặc đã Từ chối (bản Chờ duyệt / Đã duyệt cần giữ lịch sử)');
+  await tx(async () => {
+    await run('UPDATE actuals SET quote_version_id=NULL WHERE quote_version_id=?', vid);
+    await run('DELETE FROM quote_versions WHERE id=?', vid);
+    await audit({ project_id: v.project_id, entity: 'quote_version', entity_id: vid, user_id: req.user.id, action: 'delete', before: v });
+  });
+  res.json({ ok: true, deleted: vid });
+}));
 
 app.post('/api/versions/:id/:action(submit|approve|reject)', h(async (req, res) => {
   const v = await getVersion(Number(req.params.id));
@@ -1723,7 +1859,7 @@ app.get('/api/metrics', h(async (req, res) => {
   const projects = await all(`SELECT p.id, p.code, p.name, SUM(CASE WHEN a.scope='original' THEN a.hours_estimated ELSE 0 END) est,
       SUM(CASE WHEN a.scope IN ('original','bugfix','rework') THEN a.hours_actual ELSE 0 END) act,
       SUM(CASE WHEN a.scope='change' THEN a.hours_actual ELSE 0 END) change_hours
-    FROM actuals a JOIN projects p ON p.id=a.project_id GROUP BY p.id, p.code, p.name HAVING SUM(CASE WHEN a.scope IN ('original','bugfix','rework') THEN a.hours_actual ELSE 0 END) > 0`);
+    FROM actuals a JOIN projects p ON p.id=a.project_id WHERE p.archived_at IS NULL GROUP BY p.id, p.code, p.name HAVING SUM(CASE WHEN a.scope IN ('original','bugfix','rework') THEN a.hours_actual ELSE 0 END) > 0`);
   const sumAct = projects.reduce((s, p) => s + p.act, 0);
   const sumAbs = projects.reduce((s, p) => s + Math.abs(p.est - p.act), 0);
   const sumEst = projects.reduce((s, p) => s + p.est, 0);

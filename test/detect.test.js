@@ -214,3 +214,27 @@ test('nhận diện đa dạng bộ lọc sản phẩm (thanh chọn hãng xe/d�
   observed(f2, 'FILTER');
   observed(f2, 'BOOKING');
 });
+
+test('ca thật phutungotovietnam: 3 ô chọn Hãng xe / Tên xe / Năm sản xuất trong khung không có class filter vẫn là bộ lọc; WhatsApp & nút chia sẻ là mạng xã hội', async () => {
+  const opts = (first, xs) => `<option value="">${first}</option>` + xs.map((x, i) => `<option value="${i + 1}">${x}</option>`).join('');
+  const { f, d } = await detect(`
+    <div class="dv-timkiem-hom"><ul><li>
+      <div class="col-md-3 row-frm"><select name="" class="form-control cls_tinang_home" onchange="timkiem_home('/search/')">${opts('Hãng xe', ['TOYOTA', 'FORD', 'MAZDA'])}</select></div>
+      <div class="col-md-3 row-frm"><select name="" class="form-control cls_tinang_home" onchange="timkiem_home('/search/')">${opts('Tên xe (Model xe)', ['INNOVA', 'VIOS', 'FORTUNER'])}</select></div>
+      <div class="col-md-3 row-frm"><select name="" class="form-control cls_tinang_home" onchange="timkiem_home('/search/')">${opts('Năm sản xuất (Đời xe)', ['2019', '2020', '2021'])}</select></div>
+    </li></ul></div>
+    <ul class="rightNav"><li><a href="https://wa.me/84901357698">WHATSAPP</a></li></ul>`);
+  observed(f, 'FILTER');
+  assert.match(d.features.find((x) => x.feature === 'FILTER').detail, /Hãng xe/);
+  observed(f, 'SOCIAL');
+});
+
+test('ca thật tuongnguyenwater: ô "Nội dung tìm kiếm" là tìm kiếm, không phải form liên hệ; 2 ô chọn Tỉnh / Quận trong form đặt hàng không phải bộ lọc', async () => {
+  const { f } = await detect(`
+    <form action=""><input type="text" name="seach_key" placeholder="Nội dung tìm kiếm"><button>Tìm</button></form>
+    <div class="address"><select name="tinh"><option>Tỉnh / Thành</option><option>HCM</option><option>Hà Nội</option></select>
+      <select name="quan"><option>Quận / Huyện</option><option>Q1</option><option>Q3</option></select></div>`);
+  observed(f, 'SEARCH');
+  absent(f, 'CONTACT_FORM');
+  absent(f, 'FILTER');
+});

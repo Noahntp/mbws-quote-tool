@@ -46,6 +46,20 @@ test('1.000 URL chung mẫu chỉ là 1 nhóm mẫu trang; lấy mẫu phủ m�
   assert.deepEqual(new Set(picked.map((p) => p.template)), new Set(['home', 'contact', 'product:detail']));
 });
 
+test('lấy mẫu: không đọc bản dịch /en/ của trang đã chọn; nhóm URL phẳng đông (sản phẩm) được đọc sớm & nhiều mẫu hơn', () => {
+  const B = 'https://phutung.vn';
+  const prods = Array.from({ length: 300 }, (_, i) => `${B}/phu-tung-so-${i}-toyota-vios/`);
+  const urls = [`${B}/`, `${B}/en/`, `${B}/lien-he/`, `${B}/en/lien-he/`, `${B}/gio-hang/`, `${B}/en/gio-hang/`, `${B}/san-pham/`, `${B}/en/san-pham/`,
+    ...prods, ...prods.map((u) => u.replace(B, `${B}/en`))];
+  const picked = sampleUrls(groupTemplates(urls), 12, 2);
+  const paths = picked.map((p) => new URL(p.url).pathname);
+  assert.ok(!paths.includes('/en/lien-he/') && !paths.includes('/en/gio-hang/') && !paths.includes('/en/'), `không lấy bản dịch: ${paths.join(' ')}`);
+  const prodPicked = picked.filter((p) => p.template === 'other:d1');
+  assert.ok(prodPicked.length >= 3, `nhóm sản phẩm phẳng phải có ≥ 3 mẫu (thực tế ${prodPicked.length})`);
+  assert.ok(picked.filter((p) => p.template === 'other:d2').length <= 1, 'nhóm toàn bản dịch /en/ chỉ lấy tối đa 1 mẫu');
+  assert.ok(picked.findIndex((p) => p.template === 'other:d1') < picked.findIndex((p) => p.template === 'contact'), 'trang sản phẩm đọc trước trang liên hệ');
+});
+
 test('robots.txt: luật dài nhất thắng, Allow thắng khi bằng nhau', () => {
   const r = parseRobots('User-agent: *\nDisallow: /admin\nAllow: /admin/public\nDisallow: /*?sort=\nSitemap: https://shop.vn/sitemap.xml');
   assert.equal(robotsAllows(r, 'https://shop.vn/admin/x'), false);

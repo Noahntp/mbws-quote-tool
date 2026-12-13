@@ -1340,3 +1340,114 @@ button.secondary:hover {
   padding-top: 6px;
   border-top: 1px dashed var(--line);
 }
+
+/* ---------- Quản lý Ẩn / Xóa danh sách báo giá ---------- */
+.proj-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 18px 0 10px;
+}
+
+.proj-filter-pills {
+  display: inline-flex;
+  background: #f1f5f9;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.pill-btn {
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  padding: 5px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.pill-btn:hover {
+  color: var(--ink);
+}
+
+.pill-btn.on {
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .08);
+}
+
+.proj-bulk-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  background: #fff7ed;
+  border: 1px solid #fdba74;
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+
+.proj-actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.btn-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: #f8fafc;
+  color: #334155;
+  cursor: pointer;
+}
+
+.btn-mini:hover {
+  background: #e2e8f0;
+  border-color: #cbd5e1;
+}
+
+.btn-mini.restore {
+  background: var(--ok-bg);
+  color: var(--ok);
+  border-color: #86efac;
+}
+
+.btn-mini.restore:hover {
+  background: #dcfce7;
+}
+
+.btn-mini.danger {
+  background: #fff1f2;
+  color: var(--err);
+  border-color: #fecdd3;
+}
+
+.btn-mini.danger:hover {
+  background: #ffe4e6;
+  border-color: #fda4af;
+}
+
+.danger-link {
+  color: var(--err) !important;
+}
+
+tr.proj-archived-row td {
+  background: #fafafa;
+  color: var(--muted);
+}
+
+tr.proj-selected-row td {
+  background: #fffbeb;
+}

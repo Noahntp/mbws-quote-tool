@@ -34,7 +34,7 @@ const KEYWORDS = {
   TRACKING: ['ca nhan hoa', 'tracking hanh vi', 'theo doi hanh vi'],
   MARKETPLACE_IMPORT: ['nhap lieu san pham tu shopee', 'nhap lieu tu shopee', 'lay san pham tu shopee', 'dem san pham shopee', 'dong bo san pham shopee', 'lay san pham tiktok', 'lay san pham lazada', 'nhap san pham tu san'],
   FILE_DATA_IMPORT: ['nhap lieu tu excel', 'nhap san pham tu excel', 'nhap lieu tu google drive', 'tu excel, doc, pdf', 'tu google drive'],
-  OMNI_SYNC: ['phan mem omni', 'ket noi omni', 'quan ly da kenh omni', 'dong bo kho', 'dong bo ton kho', 'dong bo tu dong san pham', 'dong bo don hang san', 'kiotviet', 'sapo', 'haravan', 'nhanh.vn', 'shopee', 'tiktok shop', 'lazada', 'tiki', 'omni', 'da kenh'],
+  OMNI_SYNC: ['phan mem omni', 'ket noi omni', 'quan ly da kenh omni', 'dong bo kho', 'dong bo ton kho', 'dong bo tu dong san pham', 'dong bo don hang san', 'misa eshop', 'eshop misa', 'misa-eshop', 'kiotviet', 'sapo', 'haravan', 'nhanh.vn', 'pos365', 'pancake pos', 'pos pancake', 'suno', 'ipos', 'abit', 'shopee', 'tiktok shop', 'lazada', 'tiki', 'omni', 'da kenh'],
   OMNI_CONTENT: ['phan phoi noi dung da kenh', 'tu phan phoi noi dung', 'tu tao noi dung', 'dang bai da kenh', 'tu dong dang bai'],
   AI_ASSISTANT: ['tro ly ai', 'tro ly ao ai', 'ai chat', 'ai voice', 'chatbot ai', 'ai tao noi dung', 'nhan vien ai'],
   LEAD_CHATBOT: ['chatbot tu dong', 'chatbot tu van', 'chatbot thu thap', 'chatbot kich ban', 'chatbot'],
@@ -55,7 +55,7 @@ const KEYWORDS = {
   BCT_NOTIFY: ['bo cong thuong', 'khai bao bct', 'thong bao bct', 'dang ky bct', 'online.gov.vn', 'logo bct'],
   SOURCE_HANDOVER: ['ban giao ma nguon', 'ban giao source', 'toan quyen ma nguon', 'lay source code', 'cai len hosting don vi khac', 'cai len hosting khac', 'cai len server rieng'],
   INTERNATIONAL: ['thi truong quoc te', 'mo rong thi truong quoc te', 'xuat khau', 'thi truong nuoc ngoai', 'ban dia hoa'],
-  ERP_INTEGRATION: ['tich hop erp', 'tich hop crm', 'erp', 'crm', 'sap', 'misa amis', 'misa erp', 'odoo', 'bravo', 'fast erp', 'oracle erp', 'dynamics 365', 'hubspot', 'salesforce', 'api noi bo', 'core api'],
+  ERP_INTEGRATION: ['tich hop erp', 'tich hop crm', 'erp', 'crm', 'sap', 'misa amis', 'misa sme', 'misa erp', 'ke toan misa', 'odoo', 'bravo', 'fast erp', 'oracle erp', 'dynamics 365', 'hubspot', 'salesforce', 'getfly', 'api noi bo', 'core api'],
   DATA_MIGRATION: ['chuyen du lieu', 'tu web cu', 'website cu', 'lay du lieu tu web cu', 'web cu', 'chuyen web', 'migrate', 'redirect 301'],
   REVIEW_ROUNDS: ['vong gop y', 'vong chinh sua', 'lan chinh sua giao dien', 'dot gop y'],
 };
@@ -175,7 +175,8 @@ function rowNegatedStatus(rawLine, normLine) {
 
 function clauseNegated(normClause, hitIdx, hitLen) {
   const before = normClause.slice(Math.max(0, hitIdx - 28), hitIdx);
-  if (/\b(khong|chua|bo|ko|k|mien)\s+(can\s+|co\s+|lam\s+|dung\s+|tich hop\s+|bao gom\s+)?$/.test(before)) return true;
+  // "bỏ" (loại bỏ) và "bộ" (đồng bộ, toàn bộ, bộ lọc…) cùng thành "bo" khi bỏ dấu → không coi "đồng bộ / toàn bộ" là phủ định
+  if (/\b(khong|chua|(?<!(?:dong|toan|mot|tung|tron|cai|nhat|so|chu|bat|dong|lam) )bo|ko|k|mien)\s+(can\s+|co\s+|lam\s+|dung\s+|tich hop\s+|bao gom\s+)?$/.test(before)) return true;
   if (/\b(khong can|khong lam|chua can|chua lam|khong co|khong dung|loai bo|ngoai pham vi)\b/.test(before)) return true;
   const after = normClause.slice(hitIdx + hitLen, hitIdx + hitLen + 26);
   if (/^\s*[:\-–(]\s*(khong|ko|chua can|chua lam|bo|khong can|khong lam|giai doan 2|phase 2)\b/.test(after)) return true;
@@ -597,7 +598,26 @@ export function ruleBased(catalog, brief) {
   if (emailQty) setQty('EMAIL_MONTHLY', Math.round(emailQty));
 
   const finalItems = enrichBaselineFeatures(catalog, [...found.values()], t, unmapped, rawText);
-  return { items: finalItems, unmapped };
+  return { items: finalItems, unmapped, open_questions: integrationQuestions(t, finalItems) };
+}
+
+// Phần mềm bán hàng / kế toán khách nêu tên → câu hỏi làm rõ trước khi chốt giá (gói chỉ có sẵn kết nối Haravan / Sapo / KiotViet)
+const STD_OMNI = /\b(haravan|sapo|kiotviet)\b/;
+const NAMED_POS = [['MISA eShop', /\bmisa[\s-]*eshop\b|\beshop misa\b/], ['Nhanh.vn', /\bnhanh\.vn\b/], ['POS365', /\bpos365\b/], ['Pancake POS', /\bpancake pos\b|\bpos pancake\b/], ['Suno', /\bsuno\b/], ['iPOS', /\bipos\b/], ['Abit', /\babit\b/]];
+function integrationQuestions(t, items) {
+  const qs = [];
+  const omni = items.find((x) => x.feature === 'OMNI_SYNC' && x.wanted);
+  for (const [name, re] of NAMED_POS) {
+    if (!re.test(t) || !omni) continue; // khách ghi không cần kết nối → không hỏi
+    qs.push(`Khách cần kết nối ${name}: gói chỉ có sẵn kết nối Haravan / Sapo / KiotViet — xác nhận Mắt Bão WS đã có connector ${name} chưa; nếu chưa, cần tài liệu API (Open API / App ID / Access token) và báo giá phân hệ tích hợp riêng. Đồng bộ dữ liệu nào (sản phẩm, giá, tồn kho, đơn hàng, khách hàng), một chiều hay hai chiều, bao lâu một lần?`);
+  }
+  if (/\bmisa\b/.test(t) && !/\bmisa[\s-]*eshop\b|\beshop misa\b|\bmisa (amis|sme|erp)\b|ke toan misa/.test(t)) {
+    qs.push('Khách nhắc tới MISA nhưng chưa rõ sản phẩm: MISA eShop (bán hàng — tính như kết nối Omni) hay MISA SME / AMIS (kế toán, ERP — tích hợp sâu, cần khảo sát riêng)?');
+  }
+  if (omni && !STD_OMNI.test(t) && !NAMED_POS.some(([, re]) => re.test(t)) && /\b(phan mem|pos)\b/.test(t)) {
+    qs.push('Khách cần kết nối phần mềm bán hàng: xác nhận tên phần mềm (gói có sẵn Haravan / Sapo / KiotViet; phần mềm khác cần tài liệu API và báo giá tích hợp riêng).');
+  }
+  return qs;
 }
 
 /**
@@ -768,11 +788,11 @@ export async function suggestFromDocument(catalog, { text = '', rawBlock = null,
     } catch (e) {
       if (!cleanText) throw new Error(`Không đọc được file ảnh/scan qua AI: ${e.message}`);
       const rb = ruleBased(catalog, cleanText);
-      return { engine: 'rules', warning: `AI lỗi, dùng bộ đọc từ khóa & bảng biểu: ${e.message}`, items: rb.items, unmapped: rb.unmapped, open_questions: [], meta };
+      return { engine: 'rules', warning: `AI lỗi, dùng bộ đọc từ khóa & bảng biểu: ${e.message}`, items: rb.items, unmapped: rb.unmapped, open_questions: rb.open_questions || [], meta };
     }
   }
   const rb = ruleBased(catalog, cleanText);
-  return { engine: 'rules', items: rb.items, unmapped: rb.unmapped, open_questions: [], meta };
+  return { engine: 'rules', items: rb.items, unmapped: rb.unmapped, open_questions: rb.open_questions || [], meta };
 }
 
 export async function suggestFromBrief(catalog, brief) {

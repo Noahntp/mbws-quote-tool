@@ -112,3 +112,55 @@ test('luồng đầy đủ qua API', async () => {
   assert.equal((await fetch(`${base}/storage/runs/1/khong-co.jpg`)).status, 404);
   await api(`/api/requirements/${P.requirements[0].id}`, 'DELETE');
 });
+
+test('ẩn / hiện lại báo giá, xóa phiên bản nháp, thao tác hàng loạt & xóa vĩnh viễn báo giá (không trùng mã HS khi tạo mới)', async () => {
+  const p1 = await api('/api/projects', 'POST', { customer_name: 'Khách Nháp 1', brief: 'Web giới thiệu 5 trang, form liên hệ' });
+  const p2 = await api('/api/projects', 'POST', { customer_name: 'Khách Nháp 2', brief: 'Web bán hàng 30 sản phẩm, giỏ hàng' });
+  const p3 = await api('/api/projects', 'POST', { customer_name: 'Khách Giữ Lại', brief: 'Web tin tức 40 bài viết' });
+
+  // 1. Ẩn p1 → biến mất khỏi danh sách mặc định, xuất hiện trong ?archived=1 và ?include_archived=1
+  const archRes = await api(`/api/projects/${p1.id}/archive`, 'POST', { archived: true });
+  assert.equal(archRes.archived, true);
+  assert.ok(archRes.archived_at);
+
+  const activeList = await api('/api/projects');
+  assert.ok(!activeList.some((x) => x.id === p1.id), 'báo giá đã ẩn không được hiện ở danh sách mặc định');
+  assert.ok(activeList.some((x) => x.id === p2.id));
+
+  const hiddenList = await api('/api/projects?archived=1');
+  assert.ok(hiddenList.some((x) => x.id === p1.id && x.is_archived === true));
+
+  const allList = await api('/api/projects?include_archived=1');
+  assert.ok(allList.some((x) => x.id === p1.id && x.is_archived === true));
+  assert.ok(allList.some((x) => x.id === p2.id && x.is_archived === false));
+
+  // 2. Hiện lại p1 → quay về danh sách chính
+  const unarchRes = await api(`/api/projects/${p1.id}/archive`, 'POST', { archived: false });
+  assert.equal(unarchRes.archived, false);
+  assert.ok((await api('/api/projects')).some((x) => x.id === p1.id));
+
+  // 3. Tạo phiên bản nháp trên p3 → xóa được bản nháp; bản đã duyệt (ở test trên) không cho xóa lẻ (409)
+  const draftV = await api(`/api/projects/${p3.id}/versions`, 'POST', {});
+  await api(`/api/versions/${draftV.id}`, 'DELETE');
+  const p3Detail = await api(`/api/projects/${p3.id}`);
+  assert.ok(!p3Detail.versions.some((v) => v.id === draftV.id));
+
+  // 4. Ẩn hàng loạt [p1, p2] rồi xóa vĩnh viễn p1 và xóa hàng loạt [p2]
+  const bulkArch = await api('/api/projects/bulk-action', 'POST', { action: 'archive', ids: [p1.id, p2.id] });
+  assert.equal(bulkArch.count, 2);
+  assert.equal((await api('/api/projects?archived=1')).filter((x) => [p1.id, p2.id].includes(x.id)).length, 2);
+
+  await run('INSERT INTO assets (path, content_type, data) VALUES (?,?,?)', `files/${p1.id}/1-test.txt`, 'text/plain', Buffer.from('abc'));
+  const del1 = await api(`/api/projects/${p1.id}`, 'DELETE');
+  assert.equal(del1.deleted, p1.id);
+  await api(`/api/projects/${p1.id}`, 'GET', null, 1, 404);
+
+  const bulkDel = await api('/api/projects/bulk-action', 'POST', { action: 'delete', ids: [p2.id] });
+  assert.equal(bulkDel.count, 1);
+  await api(`/api/projects/${p2.id}`, 'GET', null, 1, 404);
+
+  // 5. Tạo báo giá mới sau khi đã xóa các báo giá giữa chừng → mã HS sinh mới không bao giờ bị lỗi trùng UNIQUE
+  const p4 = await api('/api/projects', 'POST', { customer_name: 'Khách Tạo Mới Sau Khi Xóa', brief: 'Web công ty 6 trang' });
+  const p4Detail = await api(`/api/projects/${p4.id}`);
+  assert.match(p4Detail.project.code, /^HS\d{4}-\d{3,}$/);
+});

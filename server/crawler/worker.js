@@ -45,7 +45,8 @@ const SHOT_Q = Math.min(Math.max(Number(cfg.shotQuality) || 55, 30), 80);
 const BUDGET_MS = Math.min(Number(cfg.budgetMs) || 240000, 600000);
 // Chế độ nhẹ (Vercel/Lambda: Chromium một tiến trình, ít bộ nhớ): không tải ảnh/phông, cuộn ít, bỏ ảnh mobile
 const LIGHT = cfg.light ?? IS_SERVERLESS;
-const MAX_REQUESTS = 4000;
+const MAX_REQUESTS = 2500; // trần request MỖI TRANG (trước đây tính chung cả lượt quét → 1 trang chủ bắn ~2.800 request làm chặn hết trang sau)
+const BLANK_GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
 const started = Date.now();
 const timeLeft = () => BUDGET_MS - (Date.now() - started);
 
@@ -151,7 +152,8 @@ fs.mkdirSync(cfg.assetDir, { recursive: true });
 
   log('sitemap', result.sitemap.status, discovered.size);
   let browser = await launchChromium();
-  let requestCount = 0;
+  // trần request tính theo từng tab (nhiều trang đọc song song)
+  const pageReqs = new WeakMap();
   const guard = async (route) => {
     const req = route.request();
     let u; try { u = new URL(req.url()); } catch { return route.abort(); }
@@ -159,11 +161,17 @@ fs.mkdirSync(cfg.assetDir, { recursive: true });
     if (!['http:', 'https:'].includes(u.protocol)) return route.abort('blockedbyclient');
     // không gửi form / ghi dữ liệu
     if (!['GET', 'HEAD'].includes(req.method())) { result.blocked_requests++; return route.abort('blockedbyclient'); }
-    if (++requestCount > MAX_REQUESTS) return route.abort('blockedbyclient');
+    const isMainNav = req.isNavigationRequest() && req.frame().parentFrame() === null;
+    if (!isMainNav) { // không bao giờ chặn điều hướng trang chính
+      let pg = null; try { pg = req.frame().page(); } catch {}
+      if (pg) { const n = (pageReqs.get(pg) || 0) + 1; pageReqs.set(pg, n); if (n > MAX_REQUESTS) return route.abort('blockedbyclient'); }
+    }
     // điều hướng khung chính chỉ trong host được duyệt
     if (req.isNavigationRequest() && req.frame().parentFrame() === null && !sameSite(req.url(), rootHost)) { result.blocked_requests++; return route.abort('blockedbyclient'); }
     try { await assertPublicHost(u.hostname); } catch { result.blocked_requests++; return route.abort('blockedbyclient'); }
-    if (req.resourceType() === 'media' || (LIGHT && (req.resourceType() === 'image' || req.resourceType() === 'font'))) return route.abort();
+    if (req.resourceType() === 'media' || (LIGHT && req.resourceType() === 'font')) return route.abort();
+    // chế độ nhẹ: trả ảnh 1×1 thay vì hủy — web có onerror tải lại ảnh sẽ lặp vô hạn nếu ảnh bị hủy
+    if (LIGHT && req.resourceType() === 'image') return route.fulfill({ status: 200, contentType: 'image/gif', body: BLANK_GIF });
     if (LIGHT && HEAVY_3P.test(u.hostname) && !sameSite(req.url(), rootHost)) return route.abort();
     return route.continue();
   };
@@ -212,14 +220,15 @@ fs.mkdirSync(cfg.assetDir, { recursive: true });
       const resp = await p.goto(url, { waitUntil: 'domcontentloaded', timeout: 25000 });
       page.status = resp?.status() ?? null;
       if (page.status >= 400) throw new Error(`HTTP ${page.status}`);
-      await p.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => {});
+      page.cdn = (() => { const h = resp?.headers() || {}; return h['cf-ray'] ? 'Cloudflare' : h['x-amz-cf-id'] ? 'Amazon CloudFront' : /bunnycdn/i.test(h.server || '') ? 'BunnyCDN' : h['x-fastly-request-id'] || /fastly/i.test(h['x-served-by'] || '') ? 'Fastly' : /akamai/i.test(h.server || '') || h['x-akamai-transformed'] ? 'Akamai' : h['x-cache'] && /hit/i.test(h['x-cache']) ? `CDN/cache (${h['x-cache']})` : null; })();
+      await p.waitForLoadState('networkidle', { timeout: 4000 }).catch(() => {});
       await p.evaluate(async (maxSteps) => {
         const step = Math.max(400, window.innerHeight * 0.9);
-        for (let y = 0, i = 0; y < document.documentElement.scrollHeight && i < maxSteps; y += step, i++) { window.scrollTo(0, y); await new Promise((r) => setTimeout(r, 200)); }
+        for (let y = 0, i = 0; y < document.documentElement.scrollHeight && i < maxSteps; y += step, i++) { window.scrollTo(0, y); await new Promise((r) => setTimeout(r, 180)); }
         window.scrollTo(0, 0);
-      }, LIGHT ? 5 : 14).catch(() => {});
-      await p.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {});
-      await p.waitForTimeout(800);
+      }, LIGHT ? 5 : 10).catch(() => {});
+      await p.waitForLoadState('networkidle', { timeout: 2500 }).catch(() => {});
+      await p.waitForTimeout(600);
       const finalUrl = p.url();
       if (!sameSite(finalUrl, rootHost)) throw new Error(`Chuyển hướng ra ngoài phạm vi: ${finalUrl}`);
       page.final_url = finalUrl;
@@ -237,17 +246,22 @@ fs.mkdirSync(cfg.assetDir, { recursive: true });
       page.list_items = d.list_items; // số mục bài viết / sản phẩm / dịch vụ hiện trên trang (trang danh sách)
       page.pagination_max = d.pagination_max; // số trang cuối của phân trang (ước tổng = số mục × số trang)
       if (!page.blocked) page.features = d.features;
+      if (!page.blocked && page.cdn) page.features.push({ feature: 'CACHE_CDN', detail: `Máy chủ trả về qua ${page.cdn}`, verification: 'inferred' });
       if (d.generator && !result.generator) result.generator = d.generator;
       page.links_count = d.links.length;
       d.links.forEach((h) => addUrl(h, finalUrl));
-      // ảnh desktop (toàn trang, giới hạn chiều cao) + mobile
+      // ảnh desktop (toàn trang, giới hạn chiều cao) + mobile — lỗi chụp ảnh KHÔNG được làm mất tính năng đã nhận diện
       const n = String(++shot).padStart(3, '0');
-      const dFile = path.join(cfg.assetDir, `${n}-desktop.jpg`);
-      const height = await p.evaluate((maxH) => Math.min(document.documentElement.scrollHeight, maxH), SHOT_MAX_H);
-      const bufD = await p.screenshot({ type: 'jpeg', quality: SHOT_Q, clip: { x: 0, y: 0, width: 1366, height: Math.max(height, 900) }, fullPage: true, timeout: 15000 });
-      fs.writeFileSync(dFile, bufD);
-      page.desktop = { file: path.basename(dFile), hash: sha256(bufD), viewport: '1366x900' };
-      const pm = mobile ? await mobile.newPage() : null;
+      try {
+        const dFile = path.join(cfg.assetDir, `${n}-desktop.jpg`);
+        const height = await p.evaluate((maxH) => Math.min(document.documentElement.scrollHeight, maxH), SHOT_MAX_H);
+        let bufD;
+        try { bufD = await p.screenshot({ type: 'jpeg', quality: SHOT_Q, clip: { x: 0, y: 0, width: 1366, height: Math.max(height, 900) }, fullPage: true, timeout: 15000 }); }
+        catch { bufD = await p.screenshot({ type: 'jpeg', quality: SHOT_Q, timeout: 10000 }); } // trang quá nặng: chỉ chụp màn hình đầu
+        fs.writeFileSync(dFile, bufD);
+        page.desktop = { file: path.basename(dFile), hash: sha256(bufD), viewport: '1366x900' };
+      } catch (e) { page.shot_error = e.message.split('\n')[0]; log('không chụp được ảnh', url, page.shot_error.slice(0, 120)); }
+      const pm = mobile && shot <= 6 ? await mobile.newPage() : null; // ảnh mobile cho vài trang đầu là đủ — tiết kiệm thời gian để đọc thêm trang
       if (pm) try {
         await pm.goto(finalUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await pm.waitForLoadState('networkidle', { timeout: 4000 }).catch(() => {});
@@ -329,24 +343,31 @@ fs.mkdirSync(cfg.assetDir, { recursive: true });
       result.block_kind = netBlock ? 'net' : denied ? 'denied' : home?.blocked ? 'wall' : null;
       return finish(false, homeFail);
     }
-    // mở rộng khám phá qua một số trang menu khác loại (lấy trên cả discovered + counted để sitemap > 5.000 URL đầu không làm sót trang danh mục/liên hệ)
-    const firstGroups = groupTemplates([...discovered.values(), ...counted.values()]).filter((g) => g.template !== 'home');
-    for (const g of sampleUrls(firstGroups, Math.min(5, MAX_URLS - 1), 1)) {
-      if (visited.size >= MAX_URLS) break;
-      await visit(g.url, g.template, g.kind);
-    }
-    const groups = groupTemplates([...discovered.values(), ...counted.values()]);
-    result.templates = groups.map((g) => ({ template: g.template, kind: g.kind, url_count: g.urls.length, examples: g.urls.slice(0, 5) }));
-    for (const s of sampleUrls(groups, MAX_URLS, 2)) {
-      if (visited.size >= MAX_URLS || timeLeft() < 15000) break;
+    // Đọc nhiều trang song song (máy local: 3 tab; máy chủ đám mây ít bộ nhớ: 1 tab) — trước đây đọc tuần tự ~30 giây/trang
+    // nên web lớn hết giờ sau 7–8 trang, chưa kịp mở trang chi tiết sản phẩm (nơi có nút mua, phí ship, chia sẻ, đánh giá…).
+    const CONC = LIGHT ? 1 : Math.min(3, Math.max(1, Number(cfg.concurrency) || 3));
+    const pool = async (items, fn) => {
+      let i = 0;
+      const worker = async () => {
+        while (i < items.length && visited.size < MAX_URLS && timeLeft() > 15000) { const it = items[i++]; await fn(it); }
+      };
+      await Promise.all(Array.from({ length: CONC }, worker));
+    };
+    const visitWithAlt = async (s, groupsRef) => {
       const resPage = await visit(s.url, s.template, s.kind);
       // Nếu trang mẫu bị lỗi (404/500), thử 1 URL khác trong nhóm để không bỏ lỡ cả nhóm mẫu trang
       if (resPage?.error && visited.size < MAX_URLS && timeLeft() > 15000) {
-        const grp = groups.find((g) => g.template === s.template);
+        const grp = groupsRef.find((g) => g.template === s.template);
         const alt = grp?.urls?.find((u) => !visited.has(u.replace(/^(https?:\/\/)www\./, '$1')));
         if (alt) await visit(alt, s.template, s.kind);
       }
-    }
+    };
+    // mở rộng khám phá qua một số trang menu khác loại (lấy trên cả discovered + counted để sitemap > 5.000 URL đầu không làm sót trang danh mục/liên hệ)
+    const firstGroups = groupTemplates([...discovered.values(), ...counted.values()]).filter((g) => g.template !== 'home');
+    await pool(sampleUrls(firstGroups, Math.min(6, MAX_URLS - 1), 1), (s) => visitWithAlt(s, firstGroups));
+    const groups = groupTemplates([...discovered.values(), ...counted.values()]);
+    result.templates = groups.map((g) => ({ template: g.template, kind: g.kind, url_count: g.urls.length, examples: g.urls.slice(0, 5) }));
+    await pool(sampleUrls(groups, MAX_URLS, 2), (s) => visitWithAlt(s, groups));
   } finally {
     await browser.close().catch(() => {});
   }

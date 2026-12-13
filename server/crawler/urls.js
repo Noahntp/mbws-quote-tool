@@ -174,25 +174,49 @@ export function localeOf(url, stats) {
 
 const PRIORITY = ['home', 'product:list', 'product:detail', 'blog:list', 'blog:detail', 'service:list', 'service:detail', 'project:list', 'project:detail', 'contact', 'about', 'cart', 'booking', 'account', 'search', 'recruit', 'policy'];
 
-/** Chọn mẫu đại diện: mỗi nhóm lấy URL ngắn nhất & dài nhất (ít/nhiều nội dung khác nhau), tổng ≤ max. */
+/** Chọn mẫu đại diện: mỗi nhóm lấy URL ngắn nhất & dài nhất (ít/nhiều nội dung khác nhau), tổng ≤ max.
+ *  - Không lấy bản dịch (/en/abc) của trang đã chọn (/abc): cùng giao diện & tính năng, chỉ tốn lượt đọc.
+ *  - Nhóm trang chi tiết đông (sản phẩm / bài viết ≥ 20 URL) được lấy tới 4 mẫu — nơi có nút mua, phí ship, đánh giá, chia sẻ… */
 export function sampleUrls(groups, max = 20, perGroup = 2) {
-  const ordered = [...groups].sort((a, b) => rank(a.template) - rank(b.template) || b.urls.length - a.urls.length);
-  const picked = [];
-  // vòng 1: mỗi nhóm 1 URL để phủ nhiều nhóm nhất
-  for (const g of ordered) { if (picked.length >= max) break; const s = [...g.urls].sort((a, b) => a.length - b.length); picked.push({ url: s[0], template: g.template, kind: g.kind }); }
-  // vòng 2: thêm mẫu thứ hai cho nhóm có nhiều URL
-  for (let k = 1; k < perGroup; k++) {
+  const ordered = [...groups].sort((a, b) => rankGroup(a) - rankGroup(b) || b.urls.length - a.urls.length);
+  const picked = []; const pickedPaths = new Set();
+  const pathKey = (u) => { try { return new URL(u).pathname.replace(/^\/[a-z]{2}(-[a-z]{2})?(?=\/|$)/i, '').replace(/\/+$/, '') || '/'; } catch { return u; } };
+  const localeP = (u) => { try { return /^\/[a-z]{2}(-[a-z]{2})?(\/|$)/i.test(new URL(u).pathname) ? 1 : 0; } catch { return 0; } };
+  const fresh = (u) => !picked.some((p) => p.url === u) && !pickedPaths.has(pathKey(u));
+  const take = (g, u) => { picked.push({ url: u, template: g.template, kind: g.kind }); pickedPaths.add(pathKey(u)); };
+  // vòng 1: mỗi nhóm 1 URL (ưu tiên bản ngôn ngữ chính, ngắn nhất) để phủ nhiều nhóm nhất
+  for (const g of ordered) {
+    if (picked.length >= max) break;
+    const u = [...g.urls].sort((a, b) => localeP(a) - localeP(b) || a.length - b.length).find(fresh);
+    if (u) take(g, u);
+  }
+  // vòng 2+: thêm mẫu cho nhóm có nhiều URL (URL dài nhất = nhiều nội dung nhất), bỏ bản dịch của trang đã chọn
+  const limitOf = (g) => {
+    if (g.urls.slice(0, 5).every((u) => localeP(u))) return 1; // nhóm toàn bản dịch (/en/…): 1 mẫu là đủ
+    return g.urls.length >= 20 && /detail|^other:/.test(g.template) ? Math.max(perGroup, 4) : perGroup;
+  };
+  const maxRounds = Math.max(perGroup, 4);
+  for (let k = 1; k < maxRounds; k++) {
     for (const g of ordered) {
       if (picked.length >= max) break;
-      if (g.urls.length <= k) continue;
-      const s = [...g.urls].sort((a, b) => a.length - b.length);
-      const u = s[s.length - k];
-      if (!picked.some((p) => p.url === u)) picked.push({ url: u, template: g.template, kind: g.kind });
+      if (k >= limitOf(g) || g.urls.length <= k) continue;
+      const u = [...g.urls].sort((a, b) => localeP(a) - localeP(b) || b.length - a.length).find(fresh);
+      if (u) take(g, u);
     }
   }
   return picked;
 }
 function rank(t) { const i = PRIORITY.indexOf(t); return i === -1 ? 100 : i; }
+// Nhóm URL "phẳng" rất đông (vd /ten-san-pham/ × 10.000) thường là trang chi tiết sản phẩm / bài viết → đọc sớm ngay sau trang danh sách
+// (trước đây xếp cuối nên web lớn hết giờ trước khi mở được trang sản phẩm nào). Bản dịch (/en/…) xếp sau bản ngôn ngữ chính.
+function rankGroup(g) {
+  const base = rank(g.template);
+  if (base !== 100 || !/^other:/.test(g.template)) return base;
+  let localePrefixed = false;
+  try { localePrefixed = g.urls.slice(0, 5).every((u) => /^\/[a-z]{2}(-[a-z]{2})?\/./i.test(new URL(u).pathname)); } catch {}
+  if (g.urls.length >= 20) return localePrefixed ? 50 : 2.5;
+  return localePrefixed ? 101 : 100;
+}
 
 // ---------- robots.txt (RFC 9309, phần cơ bản) ----------
 export function parseRobots(text, agent = 'mbws-quotebot') {

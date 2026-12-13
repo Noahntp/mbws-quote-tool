@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS settings_versions (
 CREATE TABLE IF NOT EXISTS projects (
   id INTEGER PRIMARY KEY, code TEXT UNIQUE NOT NULL, name TEXT NOT NULL, customer_name TEXT, customer_contact TEXT,
   project_type TEXT, site_kind TEXT, brief TEXT, budget INTEGER, owner_id INTEGER REFERENCES users(id),
-  pricing_json TEXT NOT NULL DEFAULT '{}', rev INTEGER NOT NULL DEFAULT 1,
+  pricing_json TEXT NOT NULL DEFAULT '{}', rev INTEGER NOT NULL DEFAULT 1, archived_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
 
 CREATE TABLE IF NOT EXISTS refs (
@@ -267,10 +267,17 @@ export function ready() {
     if (DRIVER === 'pg') { c = await driver.begin(); await c.query('SELECT pg_advisory_xact_lock(727201)'); }
     try {
     if (c) { await c.query(PG_PRELUDE); await c.query(pgSchema(SCHEMA)); } else if (IS_PG) { await driver.exec(PG_PRELUDE); await driver.exec(pgSchema(SCHEMA)); } else await driver.exec(SCHEMA);
-    // nâng cấp bảng cũ: cột route của hàng đợi quét ('any' | 'vn' = chờ bộ quét Việt Nam)
-    if (c) await c.query("ALTER TABLE job_queue ADD COLUMN IF NOT EXISTS route TEXT NOT NULL DEFAULT 'any'");
-    else if (IS_PG) await driver.exec("ALTER TABLE job_queue ADD COLUMN IF NOT EXISTS route TEXT NOT NULL DEFAULT 'any'");
-    else { try { await driver.exec("ALTER TABLE job_queue ADD COLUMN route TEXT NOT NULL DEFAULT 'any'"); } catch { /* đã có cột */ } }
+    // nâng cấp bảng cũ: cột route của hàng đợi quét ('any' | 'vn' = chờ bộ quét Việt Nam) & cột archived_at (ẩn/lưu trữ báo giá)
+    if (c) {
+      await c.query("ALTER TABLE job_queue ADD COLUMN IF NOT EXISTS route TEXT NOT NULL DEFAULT 'any'");
+      await c.query('ALTER TABLE projects ADD COLUMN IF NOT EXISTS archived_at TEXT');
+    } else if (IS_PG) {
+      await driver.exec("ALTER TABLE job_queue ADD COLUMN IF NOT EXISTS route TEXT NOT NULL DEFAULT 'any'");
+      await driver.exec('ALTER TABLE projects ADD COLUMN IF NOT EXISTS archived_at TEXT');
+    } else {
+      try { await driver.exec("ALTER TABLE job_queue ADD COLUMN route TEXT NOT NULL DEFAULT 'any'"); } catch { /* đã có cột */ }
+      try { await driver.exec('ALTER TABLE projects ADD COLUMN archived_at TEXT'); } catch { /* đã có cột */ }
+    }
     const q1 = async (sql, ...a) => (await driver.query(sql, a, c || undefined)).rows[0];
     const r1 = async (sql, ...a) => driver.query(sql, a, c || undefined);
     if (!Number((await q1('SELECT COUNT(*) n FROM users')).n)) {
@@ -283,8 +290,22 @@ export function ready() {
     }
     if (!Number((await q1("SELECT COUNT(*) n FROM settings_versions WHERE kind='policy'")).n)) {
       await r1(`INSERT INTO settings_versions (kind, version, data_json, effective_from, approved_by, note) VALUES ('policy','POL-2026.1',?, '2026-01-01', 3, ?)`,
-        JSON.stringify({ target_margin_pct: 30, min_margin_pct: 25, overhead_pct: 0, package_cost_pct: 60, rounding_step: 1000, rounding_mode: 'up', vat_pct: 10, sales_max_discount_pct: 5, hosting_gb_price_year: 500000, extra_language_pct: 30, package_upgrade_tolerance_pct: 5, quote_valid_days: 30, default_payment_terms: '50% khi ký hợp đồng, 50% khi nghiệm thu bàn giao' }),
-        'Biên mục tiêu 30%, tối thiểu 25%, VAT 10% (cần kế toán xác nhận theo hạng mục). Sales được giảm tối đa 5%, vượt mức cần quản lý giá duyệt. package_cost_pct=60: GIẢ ĐỊNH chi phí nội bộ của gói chuẩn bằng 60% giá niêm yết — cần xác nhận. hosting_gb_price_year=500.000đ: GIẢ ĐỊNH giá thêm 1 GB hosting/năm (matbao.ws chưa niêm yết).');
+        JSON.stringify({ target_margin_pct: 30, min_margin_pct: 25, overhead_pct: 0, package_cost_pct: 60, rounding_step: 1000, rounding_mode: 'up', vat_pct: 8, sales_max_discount_pct: 5, hosting_gb_price_year: 500000, extra_language_pct: 30, package_upgrade_tolerance_pct: 5, quote_valid_days: 30, default_payment_terms: '50% khi ký hợp đồng, 50% khi nghiệm thu bàn giao' }),
+        'Biên mục tiêu 30%, tối thiểu 25%, VAT 8% (cần kế toán xác nhận theo hạng mục). Sales được giảm tối đa 5%, vượt mức cần quản lý giá duyệt. package_cost_pct=60: GIẢ ĐỊNH chi phí nội bộ của gói chuẩn bằng 60% giá niêm yết — cần xác nhận. hosting_gb_price_year=500.000đ: GIẢ ĐỊNH giá thêm 1 GB hosting/năm (matbao.ws chưa niêm yết).');
+    }
+    // Chuyển VAT 10% → 8% (1 lần, cả SQLite lẫn Postgres trên Vercel): tạo PHIÊN BẢN chính sách mới có hiệu lực từ hôm nay,
+    // bản cũ giữ nguyên để các báo giá đã duyệt (snapshot) không đổi. Quản lý giá vẫn sửa được VAT ở trang Đơn giá & chính sách.
+    if (!(await q1("SELECT 1 AS x FROM app_kv WHERE key='migr_vat8'"))) {
+      const today = new Date().toISOString().slice(0, 10);
+      const cur = await q1("SELECT * FROM settings_versions WHERE kind='policy' AND effective_from<=? AND (effective_to IS NULL OR effective_to>=?) ORDER BY effective_from DESC, id DESC LIMIT 1", today, today);
+      const data = cur ? JSON.parse(cur.data_json) : null;
+      if (data && Number(data.vat_pct) === 10) {
+        const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+        await r1("UPDATE settings_versions SET effective_to=? WHERE kind='policy' AND effective_to IS NULL AND effective_from<?", yesterday, today);
+        await r1("INSERT INTO settings_versions (kind, version, data_json, effective_from, approved_by, note) VALUES ('policy', ?, ?, ?, 3, ?)",
+          `POL-VAT8-${today}`, JSON.stringify({ ...data, vat_pct: 8 }), today, 'Áp dụng thuế GTGT 8% (thay cho 10%). Báo giá đã duyệt trước đó giữ nguyên VAT trong snapshot.');
+      }
+      await r1("INSERT INTO app_kv (key, value, updated_at) VALUES ('migr_vat8', '1', datetime('now')) ON CONFLICT(key) DO NOTHING");
     }
     if (c) await driver.commit(c);
     } catch (e) { if (c) await driver.rollback(c); throw e; }

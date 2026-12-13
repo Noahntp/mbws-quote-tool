@@ -4,6 +4,7 @@ const S = {
   users: [], me: null, meta: null, project: null, tab: 'profile', rec: null, briefSug: null, versionView: null, poll: null,
   featView: 'cat', featQuery: '', openFileScans: new Set(),
   uploadingFile: false, pickerOpenUntil: 0, fileTarget: null, uploadStatus: null,
+  projFilter: 'active', projQuery: '', projCache: [], projSelected: new Set(),
 };
 
 // ---------- tiện ích ----------
@@ -80,6 +81,7 @@ function storageBanner() {
 
 function route() {
   clearInterval(S.poll);
+  S.lastRenderKey = null; // đổi trang → không mang vị trí cuộn / mục đang mở của trang cũ sang
   const h = location.hash.slice(1) || '/';
   document.querySelectorAll('.top nav a').forEach((a) => a.classList.toggle('on', a.getAttribute('href') === '#' + h || (h.startsWith('/p/') && a.getAttribute('href') === '#/')));
   const m = h.match(/^\/p\/(\d+)(?:\/(\w+))?/);
@@ -91,8 +93,32 @@ function route() {
 }
 
 // ---------- danh sách hồ sơ ----------
-async function viewProjects() {
-  const rows = await api('/api/projects');
+async function viewProjects(reuseCache = false) {
+  S.project = null;
+  if (!reuseCache || !Array.isArray(S.projCache)) {
+    S.projCache = await api('/api/projects?include_archived=1');
+  }
+  const allRows = S.projCache || [];
+  const activeRows = allRows.filter((p) => !p.is_archived && !p.archived_at);
+  const archivedRows = allRows.filter((p) => p.is_archived || p.archived_at);
+  if (S.projFilter === 'archived' && !archivedRows.length && activeRows.length) {
+    S.projFilter = 'active';
+  }
+  const pool = S.projFilter === 'archived' ? archivedRows : activeRows;
+  const normSearch = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase();
+  const q = normSearch(S.projQuery).trim();
+  const rows = q
+    ? pool.filter((p) => normSearch(`${p.code} ${p.name} ${p.customer_name || ''} ${p.owner_name || ''} ${p.status_label || ''}`).includes(q))
+    : pool;
+  const visibleIds = new Set(rows.map((p) => Number(p.id)));
+  for (const id of [...S.projSelected]) {
+    if (!visibleIds.has(id)) S.projSelected.delete(id);
+  }
+  const canManage = can('project.archive') || can('project.delete');
+  const allChecked = rows.length > 0 && rows.every((p) => S.projSelected.has(Number(p.id)));
+  const selCount = S.projSelected.size;
+  const colSpan = canManage ? 9 : 7;
+
   $app.innerHTML = `
   <div class="row" style="justify-content:space-between;align-items:baseline">
     <div>
@@ -121,9 +147,51 @@ async function viewProjects() {
         <label class="f">Khách hàng<input id="np_customer" placeholder="Tên khách hàng / công ty"></label>
         <label class="f">Khách cần gì?<input id="np_brief" placeholder="Ví dụ: bán nước uống, đặt hàng online, 2 ngôn ngữ"></label>
       </div></details></div>` : ''}
-  <h2>Danh sách báo giá đã tạo</h2>
-  <div class="panel tablewrap"><table><thead><tr><th>Mã hồ sơ</th><th>Dự án / Web mẫu</th><th>Khách hàng</th><th>Phụ trách</th><th>Trạng thái</th><th class="n">Giá dự kiến</th><th>Cập nhật</th></tr></thead><tbody>
-  ${rows.map((p) => `<tr><td><a href="#/p/${p.id}"><b>${esc(p.code)}</b></a></td><td><a href="#/p/${p.id}">${esc(p.name)}</a></td><td>${esc(p.customer_name || '—')}</td><td>${esc(p.owner_name || '')}</td><td>${chip(p.status_label, STATUS_CHIP[p.status])}</td><td class="n"><b>${vnd(p.price_net)}</b></td><td class="small muted">${esc(p.updated_at)}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">Chưa có hồ sơ nào. Hãy nhập tên miền ở trên để bắt đầu!</td></tr>'}
+  <div class="proj-toolbar">
+    <div class="row" style="gap:8px;align-items:center">
+      <h2 style="margin:0">Danh sách báo giá đã tạo</h2>
+      <div class="proj-filter-pills">
+        <button type="button" class="pill-btn ${S.projFilter === 'active' ? 'on' : ''}" data-act="setProjFilter" data-filter="active">Đang hiển thị (${activeRows.length})</button>
+        <button type="button" class="pill-btn ${S.projFilter === 'archived' ? 'on' : ''}" data-act="setProjFilter" data-filter="archived">🙈 Đã ẩn (${archivedRows.length})</button>
+      </div>
+    </div>
+    <div class="row" style="gap:8px;align-items:center">
+      <input id="projSearch" type="search" placeholder="🔍 Tìm mã hồ sơ, tên web, khách hàng…" value="${esc(S.projQuery || '')}" style="min-width:250px;padding:6px 10px;font-size:13px">
+    </div>
+  </div>
+  ${selCount > 0 && canManage ? `<div class="proj-bulk-bar">
+    <span>Đã chọn <b>${selCount}</b> báo giá:</span>
+    ${can('project.archive') ? (S.projFilter === 'archived'
+        ? `<button type="button" class="btn-mini restore" data-act="bulkProj" data-op="unarchive">👁 Hiện lại đã chọn</button>`
+        : `<button type="button" class="btn-mini" data-act="bulkProj" data-op="archive">🙈 Ẩn đã chọn</button>`) : ''}
+    ${can('project.delete') ? `<button type="button" class="btn-mini danger" data-act="bulkProj" data-op="delete">🗑 Xóa vĩnh viễn (${selCount})</button>` : ''}
+    <button type="button" class="link small" data-act="clearProjSel">Bỏ chọn</button>
+  </div>` : ''}
+  <div class="panel tablewrap"><table><thead><tr>
+    ${canManage ? `<th style="width:32px"><input type="checkbox" id="projSelectAll" ${allChecked ? 'checked' : ''} ${rows.length ? '' : 'disabled'} title="Chọn tất cả báo giá đang hiện"></th>` : ''}
+    <th>Mã hồ sơ</th><th>Dự án / Web mẫu</th><th>Khách hàng</th><th>Phụ trách</th><th>Trạng thái</th><th class="n">Giá dự kiến</th><th>Cập nhật</th>
+    ${canManage ? '<th style="text-align:right">Thao tác</th>' : ''}
+  </tr></thead><tbody>
+  ${rows.map((p) => {
+          const isArch = !!(p.is_archived || p.archived_at);
+          const checked = S.projSelected.has(Number(p.id));
+          return `<tr class="${isArch ? 'proj-archived-row' : ''} ${checked ? 'proj-selected-row' : ''}">
+      ${canManage ? `<td><input type="checkbox" data-projsel="${p.id}" ${checked ? 'checked' : ''}></td>` : ''}
+      <td><a href="#/p/${p.id}"><b>${esc(p.code)}</b></a>${isArch ? ' ' + chip('Đã ẩn', 'warn') : ''}</td>
+      <td><a href="#/p/${p.id}">${esc(p.name)}</a></td>
+      <td>${esc(p.customer_name || '—')}</td>
+      <td>${esc(p.owner_name || '')}</td>
+      <td>${chip(p.status_label, STATUS_CHIP[p.status])}</td>
+      <td class="n"><b>${vnd(p.price_net)}</b></td>
+      <td class="small muted">${esc(p.updated_at)}</td>
+      ${canManage ? `<td class="proj-actions">
+        ${can('project.archive') ? (isArch
+                ? `<button type="button" class="btn-mini restore" data-act="toggleArchiveProj" data-id="${p.id}" data-code="${esc(p.code)}" data-arch="0" title="Đưa báo giá trở lại danh sách chính">👁 Hiện lại</button>`
+                : `<button type="button" class="btn-mini" data-act="toggleArchiveProj" data-id="${p.id}" data-code="${esc(p.code)}" data-arch="1" title="Ẩn khỏi danh sách chính (có thể mở lại bất cứ lúc nào)">🙈 Ẩn</button>`) : ''}
+        ${can('project.delete') ? `<button type="button" class="btn-mini danger" data-act="deleteProj" data-id="${p.id}" data-code="${esc(p.code)}" data-name="${esc(p.name)}" title="Xóa vĩnh viễn báo giá và dữ liệu liên quan">🗑 Xóa</button>` : ''}
+      </td>` : ''}
+    </tr>`;
+        }).join('') || `<tr><td colspan="${colSpan}" class="muted">${q ? 'Không tìm thấy báo giá nào khớp từ khóa.' : S.projFilter === 'archived' ? 'Không có báo giá nào đang ẩn.' : 'Chưa có báo giá nào đang hiển thị. Hãy nhập tên miền hoặc tải file yêu cầu ở trên để bắt đầu!'}</td></tr>`}
   </tbody></table></div>`;
 }
 
@@ -146,37 +214,76 @@ function captureUi() {
   const focus = a && $app.contains(a) ? { sel: keyOf(a), start: a.selectionStart, end: a.selectionEnd } : null;
   const dirty = [...$app.querySelectorAll('input, textarea')].filter((el) => !['checkbox', 'radio', 'button', 'file'].includes(el.type) && el.value !== el.defaultValue)
     .map((el) => [keyOf(el), el.value]).filter(([k]) => k);
-  return { focus, dirty };
+  // các khối <details> người dùng đang mở (theo chữ tiêu đề) → vẽ lại vẫn mở
+  const openDetails = [...$app.querySelectorAll('details')].map((d) => [d.querySelector('summary')?.textContent.trim().slice(0, 60) || '', d.open]);
+  // vị trí cuộn của các khung cuộn BÊN TRONG (bảng bóc tách file, bảng rộng...) → vẽ lại không bị đẩy về đầu
+  const scrolls = scrollBoxes().filter(([, el]) => el.scrollTop > 0 || el.scrollLeft > 0).map(([k, el]) => [k, el.scrollTop, el.scrollLeft]);
+  return { focus, dirty, openDetails, scrolls };
 }
-function restoreUi({ focus, dirty }) {
+function scrollBoxes() {
+  const seen = {};
+  return [...$app.querySelectorAll('[data-scrollkey], .tablewrap, .feat-categories, .tiers')].map((el) => {
+    let k = el.dataset.scrollkey;
+    if (!k) { const base = el.className.split(' ')[0] || el.tagName; seen[base] = (seen[base] || 0) + 1; k = `${base}#${seen[base]}`; }
+    return [k, el];
+  });
+}
+function restoreUi({ focus, dirty, openDetails = [], scrolls = [] }) {
   for (const [sel, v] of dirty) { const el = $app.querySelector(sel); if (el) el.value = v; }
+  const wasOpen = new Map(openDetails);
+  for (const d of $app.querySelectorAll('details')) {
+    const k = d.querySelector('summary')?.textContent.trim().slice(0, 60) || '';
+    if (wasOpen.has(k)) d.open = wasOpen.get(k);
+  }
+  if (scrolls.length) {
+    const now = new Map(scrollBoxes());
+    for (const [k, top, left] of scrolls) { const el = now.get(k); if (el) { el.scrollTop = top; el.scrollLeft = left; } }
+  }
   if (focus?.sel) {
     const el = $app.querySelector(focus.sel);
     if (el) { el.focus({ preventScroll: true }); try { if (focus.start != null) el.setSelectionRange(focus.start, focus.end); } catch { } }
   }
 }
 
+// Chữ ký dữ liệu (bỏ phần tiến độ "đếm chính xác" thay đổi liên tục) → không đổi thì không vẽ lại cả trang
+const dataSig = (project, quick) => JSON.stringify([{ ...project, deep: project.deep ? { ...project.deep, progress: null } : null }, quick]);
+
 async function openProject(id, keepScroll, fromPoll) {
   if (fromPoll && (isEditing() || S.uploadingFile || Date.now() < S.pickerOpenUntil)) return; // không vẽ lại DOM khi đang mở hộp thoại chọn file / đang tải file
-  const y = window.scrollY;
+  if (fromPoll && S.polling) return; // lượt cập nhật trước chưa xong (API tính giá chậm) → không chồng lượt
+  if (fromPoll) S.polling = true;
   let project; let rec; let quick;
   try {
     project = await api(`/api/projects/${id}`);
     rec = S.tab === 'quick' ? await api(`/api/projects/${id}/recommend`).catch(() => null) : S.rec;
     quick = S.tab === 'quick' ? await api(`/api/projects/${id}/quick`) : null;
   } catch (e) {
+    if (fromPoll) S.polling = false;
     clearInterval(S.poll); // không gọi lại liên tục khi hồ sơ không còn / máy chủ lỗi
     if (fromPoll && e.status !== 404 && S.project?.project?.id === id) { toast('Mất kết nối khi cập nhật tiến độ quét: ' + e.message, true); return; }
     $app.innerHTML = `<div class="panel"><h2>Không mở được hồ sơ #${id}</h2><p class="checks"><span class="error">${esc(e.message)}</span></p>
       <p><a href="#/">← Về danh sách hồ sơ</a> · <a href="#/p/${id}" onclick="location.reload()">Thử lại</a></p></div>`;
     return;
   }
+  if (fromPoll) S.polling = false;
   if (fromPoll && (isEditing() || S.uploadingFile || Date.now() < S.pickerOpenUntil)) return; // người dùng vừa bấm chọn file hoặc gõ chữ trong lúc chờ mạng
-  S.project = project; S.rec = rec; S.quick = quick;
-  const ui = captureUi();
-  renderProject();
-  restoreUi(ui);
-  if (keepScroll) window.scrollTo(0, y);
+  if (fromPoll && location.hash.match(/^#\/p\/(\d+)/)?.[1] !== String(id)) return; // đã chuyển sang trang khác
+  const sig = dataSig(project, quick);
+  const same = fromPoll && sig === S.lastSig && S.project?.project?.id === id;
+  S.project = project; S.rec = rec; S.quick = quick; S.lastSig = sig;
+  if (same) {
+    // chỉ tiến độ "đếm chính xác" đổi → cập nhật đúng ô đó, không đụng tới phần còn lại (không giật trang)
+    const box = document.getElementById('deepBox');
+    if (box) box.outerHTML = deepHtml(project);
+  } else {
+    const ui = captureUi();
+    const y = window.scrollY; // lấy vị trí cuộn NGAY trước khi vẽ lại (không phải trước khi chờ mạng)
+    $app.style.minHeight = `${$app.offsetHeight}px`; // giữ chiều cao để trình duyệt không tự kéo trang lên khi thay nội dung
+    renderProject();
+    restoreUi({ ...ui, openDetails: [], scrolls: [] }); // mục ▾ & khung cuộn đã được preserveView giữ (chỉ khi cùng hồ sơ & tab)
+    if (keepScroll) window.scrollTo(0, y);
+    $app.style.minHeight = '';
+  }
   const active = S.project.runs.filter((r) => r.status === 'queued' || r.status === 'running');
   const dp = S.project.deep; const deepActive = dp && (dp.status === 'queued' || dp.status === 'running');
   const waitingVn = [...active, ...(deepActive ? [dp] : [])].every((r) => /^Chờ bộ quét Việt Nam/.test(r.error || '')); // có thể chờ lâu → kiểm tra thưa hơn
@@ -185,15 +292,39 @@ async function openProject(id, keepScroll, fromPoll) {
 }
 const reload = () => openProject(S.project.project.id, true);
 
-function renderProject() {
-  if (S.tab === 'quick') return renderQuick();
+// Mọi lần vẽ lại hồ sơ (cập nhật tiến độ, tick tính năng, đổi chế độ xem…) giữ nguyên: vị trí cuộn trang, vị trí cuộn
+// của các khung cuộn bên trong và các mục ▾ đang mở — chỉ khi vẫn ở cùng hồ sơ & cùng tab.
+function preserveView(fn) {
+  const key = `${S.project?.project?.id}:${S.tab}`;
+  const keep = key === S.lastRenderKey ? captureUi() : null;
+  const y = window.scrollY;
+  if (keep) $app.style.minHeight = `${$app.offsetHeight}px`;
+  fn();
+  S.lastRenderKey = key;
+  if (keep) {
+    restoreUi({ ...keep, focus: null, dirty: [] });
+    window.scrollTo(0, y);
+    $app.style.minHeight = '';
+  }
+}
+const renderProject = () => preserveView(() => (S.tab === 'quick' ? renderQuickInner() : renderProjectInner()));
+const renderQuick = () => preserveView(renderQuickInner);
+
+function renderProjectInner() {
+  if (S.tab === 'quick') return renderQuickInner();
   const P = S.project; const p = P.project;
   const tabs = [['quick', '⚡ Báo giá nhanh'], ['profile', 'Hồ sơ & brief'], ['survey', 'Khảo sát web mẫu'], ['reqs', 'Chốt yêu cầu'], ['wbs', 'Bóc tách công việc'], ['price', 'Tính giá'], ['versions', 'Duyệt & xuất'], ['actuals', 'Sau bàn giao'], ['log', 'Lịch sử']];
   const blocking = P.questions.filter((q) => q.blocking && q.status === 'open').length;
   $app.innerHTML = `
-  <div class="row" style="justify-content:space-between">
-    <div><h1>${esc(p.name)} ${chip(P.status_label, STATUS_CHIP[P.status])}</h1>
-    <div class="muted">${esc(p.code)} · ${esc(p.customer_name || 'Chưa có khách hàng')} · phụ trách ${esc(p.owner_name || '')}</div></div>
+  <div class="row" style="justify-content:space-between;align-items:flex-start;gap:12px">
+    <div><h1>${esc(p.name)} ${chip(P.status_label, STATUS_CHIP[P.status])}${p.archived_at ? ' ' + chip('🙈 Đang ẩn', 'warn') : ''}</h1>
+    <div class="muted">${esc(p.code)} · ${esc(p.customer_name || 'Chưa có khách hàng')} · phụ trách ${esc(p.owner_name || '')}</div>
+    <div class="row" style="gap:6px;margin-top:6px">
+      ${can('project.archive') ? (p.archived_at
+      ? `<button type="button" class="btn-mini restore" data-act="archiveCurrentProj" data-arch="0">👁 Hiện lại báo giá</button>`
+      : `<button type="button" class="btn-mini" data-act="archiveCurrentProj" data-arch="1">🙈 Ẩn báo giá</button>`) : ''}
+      ${can('project.delete') ? `<button type="button" class="btn-mini danger" data-act="deleteCurrentProj">🗑 Xóa báo giá</button>` : ''}
+    </div></div>
     <div class="kpis" style="min-width:420px;max-width:640px;flex:1">
       <div class="kpi"><div class="l">Giá dự kiến (trước thuế)</div><div class="v">${vnd(P.preview.price_net)}</div></div>
       <div class="kpi"><div class="l">Yêu cầu chờ quyết định</div><div class="v">${P.requirements.filter((r) => r.decision === 'pending' || r.decision === 'ask').length}</div></div>
@@ -420,16 +551,16 @@ function fileDeepScanHtml(P, f, a) {
         <div style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
           <span>⚙️ <b>${ds.custom_items.length} phân hệ lập trình riêng ngoài gói</b> (~${num(eff.hours_pert, 1)} giờ PERT) — <i>đã tự động cộng vào giá báo, tick/bỏ tick để điều chỉnh phạm vi:</i></span>
           ${can('estimate.edit') && pendingManualConfirm.length
-            ? `<button type="button" class="secondary small" data-act="addCustomWbs" data-id="${f.id}">✓ Chốt sang dự toán WBS kỹ thuật</button>`
-            : ''}
+        ? `<button type="button" class="secondary small" data-act="addCustomWbs" data-id="${f.id}">✓ Chốt sang dự toán WBS kỹ thuật</button>`
+        : ''}
         </div>
         <div style="width:100%;display:flex;flex-direction:column;gap:4px;margin-top:4px">
           ${ds.custom_items.map((cm) => {
-            const ln = cm.wbs_hint ? lineByTitle.get(cm.wbs_hint.title.toLowerCase()) : null;
-            const checked = ln ? !!ln.include : true;
-            const estVnd = approxModulePrice(cm.wbs_hint);
-            const [tLbl, tCls] = TIER_BADGE[cm.tier] || ['Tùy chỉnh vừa', ''];
-            return `<label class="row" style="justify-content:space-between;gap:8px;padding:4px 8px;border-radius:6px;background:var(--panel);border:1px solid var(--line);cursor:pointer">
+          const ln = cm.wbs_hint ? lineByTitle.get(cm.wbs_hint.title.toLowerCase()) : null;
+          const checked = ln ? !!ln.include : true;
+          const estVnd = approxModulePrice(cm.wbs_hint);
+          const [tLbl, tCls] = TIER_BADGE[cm.tier] || ['Tùy chỉnh vừa', ''];
+          return `<label class="row" style="justify-content:space-between;gap:8px;padding:4px 8px;border-radius:6px;background:var(--panel);border:1px solid var(--line);cursor:pointer">
               <span style="display:flex;align-items:center;gap:6px;flex:1">
                 ${ln ? `<input type="checkbox" data-fileline="${ln.id}" ${checked ? 'checked' : ''} ${can('requirement.edit') ? '' : 'disabled'}>` : ''}
                 <b>${esc(cm.title)}</b> ${chip(cm.tier_label || tLbl, tCls)}
@@ -440,7 +571,7 @@ function fileDeepScanHtml(P, f, a) {
                 ${estVnd ? ` · <b style="color:${checked ? 'var(--accent)' : 'var(--muted)'}">${checked ? '+' : ''}${money(estVnd)}</b>` : ''}
               </span>
             </label>`;
-          }).join('')}
+        }).join('')}
         </div>
       </div>` : ''}
     </div>
@@ -472,8 +603,8 @@ function fileDeepScanHtml(P, f, a) {
                 <td><b>${esc(x.title)}</b><div class="muted" style="font-size:11px">${esc(x.how)}</div></td>
                 <td>${esc(x.value)}</td>
                 <td>${canOverride && fileRubric[x.key]
-                  ? `<select data-measure="${x.key}">${fileRubric[x.key].bands.map((b, i) => `<option value="${i}" ${i === x.band ? 'selected' : ''}>${esc(b.label)}${i === x.auto_band ? ' · tự động' : ''}</option>`).join('')}</select>`
-                  : esc(x.label)}${x.overridden ? ` ${chip('✎ sale chỉnh', 'warn')}` : ''}</td>
+            ? `<select data-measure="${x.key}">${fileRubric[x.key].bands.map((b, i) => `<option value="${i}" ${i === x.band ? 'selected' : ''}>${esc(b.label)}${i === x.auto_band ? ' · tự động' : ''}</option>`).join('')}</select>`
+            : esc(x.label)}${x.overridden ? ` ${chip('✎ sale chỉnh', 'warn')}` : ''}</td>
                 <td class="n"><b>${x.pts}</b></td>
               </tr>`).join('')}
             </tbody>
@@ -482,21 +613,21 @@ function fileDeepScanHtml(P, f, a) {
 
         ${(ds.scanned_items || []).length ? `
           <div class="small" style="font-weight:700;margin:10px 0 4px">📋 Bảng bóc tách chi tiết từng dòng yêu cầu trong tài liệu (${ds.scanned_items.length} mục)</div>
-          <div class="tablewrap" style="max-height:340px;overflow:auto">
+          <div class="tablewrap" data-scrollkey="filescan-${f.id}" style="max-height:340px;overflow:auto">
             <table class="small file-scan-table">
               <thead><tr><th>#</th><th>Phân hệ / Bảng</th><th>Nội dung hạng mục trong file</th><th>Phân loại &amp; Ánh xạ gói</th><th>Độ phức tạp</th></tr></thead>
               <tbody>
                 ${ds.scanned_items.map((it) => {
-                  const [tLbl, tCls] = TIER_BADGE[it.tier] || ['Cơ bản', ''];
-                  const wbsNote = it.wbs_hint ? `<div class="muted" style="font-size:11px;margin-top:2px">Định mức gợi ý: ${it.wbs_hint.role} · O:${it.wbs_hint.o}/M:${it.wbs_hint.m}/P:${it.wbs_hint.p}h</div>` : '';
-                  return `<tr class="${it.status === 'excluded' ? 'row-excluded' : it.kind === 'custom' ? 'row-custom' : ''}">
+              const [tLbl, tCls] = TIER_BADGE[it.tier] || ['Cơ bản', ''];
+              const wbsNote = it.wbs_hint ? `<div class="muted" style="font-size:11px;margin-top:2px">Định mức gợi ý: ${it.wbs_hint.role} · O:${it.wbs_hint.o}/M:${it.wbs_hint.m}/P:${it.wbs_hint.p}h</div>` : '';
+              return `<tr class="${it.status === 'excluded' ? 'row-excluded' : it.kind === 'custom' ? 'row-custom' : ''}">
                     <td class="muted">${it.index}</td>
                     <td class="muted">${esc(it.section)}</td>
                     <td><b>${esc(it.title)}</b>${it.detail ? `<div class="muted" style="font-size:11.5px">${esc(it.detail)}</div>` : ''}</td>
                     <td>${kindTag(it)}</td>
                     <td title="${esc(it.reason || '')}">${chip(it.tier_label || tLbl, tCls)}${wbsNote}</td>
                   </tr>`;
-                }).join('')}
+            }).join('')}
               </tbody>
             </table>
           </div>` : ''}
@@ -527,12 +658,12 @@ function reqFilesBoxHtml(P, mode = 'quick') {
       ${hasIncluded ? `<label class="small muted upload-opt"><input type="checkbox" id="reqFileReplace_${mode}"> Chỉ tính đúng các tính năng trong file mới (bỏ tính năng đã chọn trước đó mà file không nêu)</label>` : ''}
     </div>
     ${files.length ? `<div class="file-list">${files.map((f) => {
-      const a = f.analysis || {};
-      const wanted = (a.items || []).filter((x) => x.wanted);
-      const excluded = (a.items || []).filter((x) => !x.wanted);
-      const unmapped = a.unmapped || [];
-      const refCandidates = (a.meta?.ref_urls || []).filter((u) => !P.refs.some((r) => r.url.toLowerCase().includes(u.toLowerCase())));
-      return `<div class="file-card">
+    const a = f.analysis || {};
+    const wanted = (a.items || []).filter((x) => x.wanted);
+    const excluded = (a.items || []).filter((x) => !x.wanted);
+    const unmapped = a.unmapped || [];
+    const refCandidates = (a.meta?.ref_urls || []).filter((u) => !P.refs.some((r) => r.url.toLowerCase().includes(u.toLowerCase())));
+    return `<div class="file-card">
         <div class="file-head">
           <div>
             📄 <a href="/storage/files/${P.project.id}/${f.id}" download><b>${esc(f.filename)}</b></a>
@@ -546,7 +677,7 @@ function reqFilesBoxHtml(P, mode = 'quick') {
         ${a.warning ? `<div class="small" style="margin-top:4px">${chip(a.warning, 'warn')}</div>` : ''}
         ${fileDeepScanHtml(P, f, a)}
         ${wanted.length ? `<div class="small" style="margin-top:6px"><span class="muted">Tính năng chuẩn đưa vào tính giá (${wanted.length}):</span> ${wanted.map((it) => chip(`✓ ${it.title}${it.quantity != null ? ' (' + num(it.quantity, 1) + ')' : ''}`, 'ok')).join(' ')}</div>`
-          : `<div class="small" style="margin-top:6px">${chip('Chưa khớp tính năng chuẩn nào trong danh mục — kiểm tra bảng quét chi tiết hoặc tick chọn thêm bên dưới', 'warn')}</div>`}
+        : `<div class="small" style="margin-top:6px">${chip('Chưa khớp tính năng chuẩn nào trong danh mục — kiểm tra bảng quét chi tiết hoặc tick chọn thêm bên dưới', 'warn')}</div>`}
         ${excluded.length ? `<div class="small" style="margin-top:4px"><span class="muted">Khách ghi không làm (${excluded.length}):</span> ${excluded.map((it) => chip(`✕ ${it.title}`, '')).join(' ')}</div>` : ''}
         ${unmapped.length ? `<div class="file-unmapped small">
           <b>⚠️ ${unmapped.length} hạng mục đặc thù ngoài danh mục gói chuẩn</b>
@@ -555,11 +686,11 @@ function reqFilesBoxHtml(P, mode = 'quick') {
         </div>` : ''}
         ${refCandidates.length && can('project.edit') ? `<div class="small" style="margin-top:4px">🌐 Web tham khảo nêu trong file: ${refCandidates.map((u) => `<button type="button" class="link small" data-act="addDetectedRef" data-url="${esc(u)}">+ Thêm &amp; quét ${esc(u)}</button>`).join(' · ')}</div>` : ''}
       </div>`;
-    }).join('')}</div>` : ''}
+  }).join('')}</div>` : ''}
   </div>`;
 }
 
-function renderQuick() {
+function renderQuickInner() {
   const P = S.project; const p = P.project; const r = P.preview; const cat = S.meta.catalog;
   const reqBy = Object.fromEntries(P.requirements.map((x) => [x.feature, x]));
   const cov = P.applied?.coverage || {};
@@ -656,10 +787,14 @@ function renderQuick() {
   <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">
     <div>
       <a href="#/" class="small">← Về danh sách hồ sơ</a>
-      <h1 style="margin:4px 0 2px">${esc(p.name)} <span class="chip" style="font-size:13px;font-weight:normal">${esc(p.code)}</span></h1>
+      <h1 style="margin:4px 0 2px">${esc(p.name)} <span class="chip" style="font-size:13px;font-weight:normal">${esc(p.code)}</span>${p.archived_at ? ' ' + chip('🙈 Đang ẩn khỏi danh sách', 'warn') : ''}</h1>
       <div class="muted small">${esc(p.customer_name || 'Khách hàng')} · Phụ trách: ${esc(p.owner_name || '')}</div>
     </div>
-    <div class="row" style="gap:8px;align-items:center">
+    <div class="row" style="gap:6px;align-items:center">
+      ${can('project.archive') ? (p.archived_at
+      ? `<button type="button" class="btn-mini restore" data-act="archiveCurrentProj" data-arch="0" title="Đưa báo giá trở lại danh sách chính">👁 Hiện lại</button>`
+      : `<button type="button" class="btn-mini" data-act="archiveCurrentProj" data-arch="1" title="Ẩn báo giá khỏi danh sách trang chủ">🙈 Ẩn báo giá</button>`) : ''}
+      ${can('project.delete') ? `<button type="button" class="btn-mini danger" data-act="deleteCurrentProj" title="Xóa vĩnh viễn báo giá này">🗑 Xóa</button>` : ''}
       <a href="#/p/${p.id}/profile" class="chip" style="text-decoration:none;padding:6px 12px">⚙️ Bóc tách & Chi tiết kỹ thuật ▸</a>
     </div>
   </div>
@@ -676,9 +811,9 @@ function renderQuick() {
       <div style="margin-top:10px">
         <div class="small muted" style="font-weight:600;margin-bottom:4px">Website tham khảo:</div>
         ${[...new Map(P.refs.map((x) => [x.url, x])).values()].map((x) => {
-    const ru = runOf(x.url); return `<div class="row" style="gap:8px;margin:4px 0;align-items:center"><a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer"><b>${esc(x.url)}</b></a> ${!ru ? `<button class="link" data-act="surveyAll">Quét web này</button>` : ru.status === 'done' ? chip('✓ Đã quét xong', 'ok') + ` <button class="link small" data-act="rescan" data-id="${x.id}">Quét lại</button>` : /^Chờ bộ quét Việt Nam/.test(ru.error || '') && ru.status === 'queued' ? `<span title="${esc(ru.error)}">${chip('Chờ bộ quét Việt Nam (chống chặn IP)', 'warn')}</span>`
-      : ru.status === 'failed' ? `<span title="${esc(ru.error || '')}">${chip('quét lỗi: ' + (ru.error || '').slice(0, 140), 'err')}</span> <button class="link small" data-act="rescan" data-id="${x.id}">Quét lại</button>` : chip('⏳ Đang quét… (1–4 phút)', 'warn')}</div>`;
-  }).join('')}
+        const ru = runOf(x.url); return `<div class="row" style="gap:8px;margin:4px 0;align-items:center"><a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer"><b>${esc(x.url)}</b></a> ${!ru ? `<button class="link" data-act="surveyAll">Quét web này</button>` : ru.status === 'done' ? chip('✓ Đã quét xong', 'ok') + ` <button class="link small" data-act="rescan" data-id="${x.id}">Quét lại</button>` : /^Chờ bộ quét Việt Nam/.test(ru.error || '') && ru.status === 'queued' ? `<span title="${esc(ru.error)}">${chip('Chờ bộ quét Việt Nam (chống chặn IP)', 'warn')}</span>`
+          : ru.status === 'failed' ? `<span title="${esc(ru.error || '')}">${chip('quét lỗi: ' + (ru.error || '').slice(0, 140), 'err')}</span> <button class="link small" data-act="rescan" data-id="${x.id}">Quét lại</button>` : chip('⏳ Đang quét… (1–4 phút)', 'warn')}</div>`;
+      }).join('')}
         <div class="row" style="margin-top:6px"><input id="newRef" placeholder="Thêm tên miền web mẫu khác, ví dụ: abc.vn" style="flex:1"><button data-act="addRef">Thêm & quét</button></div>
         ${scannerHtml()}${deepHtml(P)}
       </div>
@@ -776,7 +911,7 @@ function deepHtml(P) {
       ${r.incomplete && !r.js_only ? `<div class="checks"><span class="warn">Web mẫu ${r.rate_limited ? `giới hạn tốc độ (từ chối ${num(r.rate_limited, 0)} lần, bỏ ${num(r.limited_failed || 0, 0)} trang)` : `lỗi ${num(r.errors, 0)} trang`} — số có thể THIẾU nên chưa tự điền. Bấm "Đếm lại" sau ít phút.</span></div>` : ''}
       ${differs && !r.js_only && can('requirement.edit') ? `<button class="link small" data-act="deepApply" data-id="${d.id}">Dùng số này</button>` : ''} ${btn('Đếm lại')}`;
   }
-  return `<div class="small" style="margin-top:6px">${body}</div>`;
+  return `<div class="small" id="deepBox" style="margin-top:6px">${body}</div>`;
 }
 // So với ngân sách khách (giá đã gồm VAT): trong / vượt, gợi ý phương án vừa túi tiền
 function budgetHtml(P, r) {
@@ -887,13 +1022,13 @@ function receiptBoxHtml(Q, P, r, pkg) {
             </tr>
           `).join('')}
           ${Number(r.extras_sell) > 0 ? (() => {
-            const extraTitles = (r.lines || []).filter((l) => l.billing === 'extra').map((l) => l.title.replace(/^\[[^\]]+\]\s*/, ''));
-            return `
+      const extraTitles = (r.lines || []).filter((l) => l.billing === 'extra').map((l) => l.title.replace(/^\[[^\]]+\]\s*/, ''));
+      return `
             <tr>
               <td>Phát triển tính năng / phân hệ ngoài gói${extraTitles.length ? `<div class="small muted">${esc(extraTitles.slice(0, 4).join(' · '))}${extraTitles.length > 4 ? ` (+${extraTitles.length - 4} mục)` : ''}</div>` : ''}</td>
               <td class="n">+ ${vnd(r.extras_sell)}</td>
             </tr>`;
-          })() : ''}
+    })() : ''}
           ${Number(r.discount_amount) > 0 ? `
             <tr style="color:var(--ok)">
               <td>Chiết khấu ưu đãi (${r.discount_pct}%)</td>
@@ -1241,6 +1376,7 @@ function tabVersions(el) {
         ${v.status === 'pending' && can('version.approve') ? `<button class="link" data-act="vAct" data-id="${v.id}" data-a="approve">Duyệt</button><button class="link" data-act="vAct" data-id="${v.id}" data-a="reject">Từ chối</button>` : ''}
         <a href="/quote/${v.id}?preview=1" target="_blank">Xem bản khách</a>
         ${v.status === 'approved' ? ` · <a href="/quote/${v.id}/pdf">PDF</a>` : ''}
+        ${['draft', 'rejected'].includes(v.status) && can('version.create') ? ` · <button class="link danger-link" data-act="delVersion" data-id="${v.id}" data-code="${esc(v.quote_code)}">Xóa</button>` : ''}
       </td></tr>`).join('') || '<tr><td colspan="8" class="muted">Chưa có phiên bản.</td></tr>'}
     </tbody></table>
   </div>
@@ -1448,7 +1584,7 @@ async function uploadHomeFile(file) {
   } catch (e) {
     S.uploadStatus = { zone: 'home', err: true, msg: `⛔ Không đọc/tải được file "${file.name}": ${e.message}` };
     toast(e.message, true);
-    viewProjects().catch(() => {});
+    viewProjects().catch(() => { });
   } finally {
     S.uploadingFile = false;
     S.pickerOpenUntil = 0;
@@ -1508,6 +1644,79 @@ const ACT = {
   createProject: run(async () => {
     const { id } = await api('/api/projects', 'POST', { customer_name: val('np_customer'), brief: val('np_brief'), ref_urls: [val('np_domain')].filter(Boolean) });
     location.hash = `#/p/${id}`;
+  }),
+  setProjFilter: (el) => {
+    S.projFilter = el.dataset.filter === 'archived' ? 'archived' : 'active';
+    S.projSelected.clear();
+    viewProjects(true);
+  },
+  clearProjSel: () => {
+    S.projSelected.clear();
+    viewProjects(true);
+  },
+  toggleArchiveProj: run(async (el) => {
+    const id = Number(el.dataset.id);
+    const arch = el.dataset.arch === '1';
+    const code = el.dataset.code || `#${id}`;
+    await api(`/api/projects/${id}/archive`, 'POST', { archived: arch });
+    S.projSelected.delete(id);
+    toast(arch ? `Đã ẩn báo giá ${code} (xem lại tại mục "Đã ẩn")` : `Đã hiện lại báo giá ${code}`);
+    await viewProjects(false);
+  }),
+  deleteProj: run(async (el) => {
+    const id = Number(el.dataset.id);
+    const code = el.dataset.code || `#${id}`;
+    const name = el.dataset.name || '';
+    if (!confirm(`Xóa vĩnh viễn báo giá ${code}${name ? ` (${name})` : ''}?\n\nLưu ý: Hành động này không thể hoàn tác. Nếu chỉ muốn dọn gọn danh sách, bạn có thể bấm nút "Ẩn".`)) return;
+    await api(`/api/projects/${id}`, 'DELETE');
+    S.projSelected.delete(id);
+    toast(`Đã xóa báo giá ${code}`);
+    await viewProjects(false);
+  }),
+  bulkProj: run(async (el) => {
+    const op = el.dataset.op;
+    const ids = [...S.projSelected];
+    if (!ids.length) return;
+    if (op === 'delete') {
+      if (!confirm(`Xóa vĩnh viễn ${ids.length} báo giá đã chọn?\n\nHành động này sẽ xóa toàn bộ dữ liệu, file và ảnh chụp của các báo giá đó và không thể hoàn tác.`)) return;
+    }
+    const r = await api('/api/projects/bulk-action', 'POST', { action: op, ids });
+    S.projSelected.clear();
+    toast(op === 'delete' ? `Đã xóa ${r.count} báo giá` : op === 'archive' ? `Đã ẩn ${r.count} báo giá (xem lại tại mục "Đã ẩn")` : `Đã hiện lại ${r.count} báo giá`);
+    await viewProjects(false);
+  }),
+  archiveCurrentProj: run(async (el) => {
+    const id = pid();
+    const code = S.project?.project?.code || `#${id}`;
+    const arch = el.dataset.arch === '1';
+    await api(`/api/projects/${id}/archive`, 'POST', { archived: arch });
+    if (arch) {
+      toast(`Đã ẩn báo giá ${code} khỏi danh sách chính`);
+      clearInterval(S.poll);
+      location.hash = '#/';
+    } else {
+      toast(`Đã hiện lại báo giá ${code} trên danh sách chính`);
+      await reload();
+    }
+  }),
+  deleteCurrentProj: run(async () => {
+    const p = S.project?.project;
+    if (!p) return;
+    if (!confirm(`Xóa vĩnh viễn báo giá ${p.code} (${p.name})?\n\nHành động này không thể hoàn tác. Nếu muốn giữ lại dữ liệu để tra cứu sau, hãy chọn "Ẩn báo giá".`)) return;
+    clearInterval(S.poll);
+    await api(`/api/projects/${p.id}`, 'DELETE');
+    S.project = null;
+    toast(`Đã xóa báo giá ${p.code}`);
+    location.hash = '#/';
+  }),
+  delVersion: run(async (el) => {
+    const vid = Number(el.dataset.id);
+    const code = el.dataset.code || `#${vid}`;
+    if (!confirm(`Xóa phiên bản báo giá ${code}?`)) return;
+    await api(`/api/versions/${vid}`, 'DELETE');
+    if (S.versionView?.id === vid) S.versionView = null;
+    toast(`Đã xóa phiên bản ${code}`);
+    await reload();
   }),
   pickHomeFile: () => openFilePicker({ kind: 'home' }),
   pickReqFile: (el) => {
@@ -1577,7 +1786,7 @@ const ACT = {
       `• Gói đề xuất: ${pkgCode}${r.package_name ? ' – ' + r.package_name : ''}`,
       `• Quy mô dự tính: ${nPages} mẫu trang · ${nProds} sản phẩm · ${nPosts} bài viết · hosting ${nGb} GB`,
       `• Giá dịch vụ (chưa VAT): ${vnd(r.price_net)}`,
-      `• Tổng thanh toán (gồm VAT ${r.vat_pct || 10}%): ${vnd(r.total_incl_vat)}`,
+      `• Tổng thanh toán (gồm VAT ${r.vat_pct ?? 8}%): ${vnd(r.total_incl_vat)}`,
       (r.recurring || []).length ? `• Duy trì hằng năm: ${r.recurring.map((x) => `${vnd(x.amount)}/${x.period} (${x.title})`).join(', ')}` : null,
       `• Thời hạn báo giá: 30 ngày`,
       `━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
@@ -1774,13 +1983,33 @@ document.addEventListener('input', (e) => {
     const pos = e.target.selectionStart;
     renderQuick();
     const el = document.getElementById('featSearch');
-    if (el) { el.focus({ preventScroll: true }); try { el.setSelectionRange(pos, pos); } catch {} }
+    if (el) { el.focus({ preventScroll: true }); try { el.setSelectionRange(pos, pos); } catch { } }
+  } else if (e.target?.id === 'projSearch') {
+    S.projQuery = e.target.value;
+    const pos = e.target.selectionStart;
+    viewProjects(true);
+    const el = document.getElementById('projSearch');
+    if (el) { el.focus({ preventScroll: true }); try { el.setSelectionRange(pos, pos); } catch { } }
   }
 });
 
 document.addEventListener('change', async (e) => {
   const t = e.target;
-  if (t.id === 'featSearch' || t.id === '__mbwsFilePicker') return;
+  if (t.id === 'featSearch' || t.id === 'projSearch' || t.id === '__mbwsFilePicker') return;
+  if (t.id === 'projSelectAll') {
+    document.querySelectorAll('[data-projsel]').forEach((cb) => {
+      const id = Number(cb.dataset.projsel);
+      if (t.checked) S.projSelected.add(id); else S.projSelected.delete(id);
+    });
+    viewProjects(true);
+    return;
+  }
+  if (t.dataset.projsel) {
+    const id = Number(t.dataset.projsel);
+    if (t.checked) S.projSelected.add(id); else S.projSelected.delete(id);
+    viewProjects(true);
+    return;
+  }
   if ((t.tagName === 'INPUT' && !['checkbox', 'radio', 'file'].includes(t.type)) || t.tagName === 'TEXTAREA') t.defaultValue = t.value;
   try {
     if (t.dataset.fileline) {

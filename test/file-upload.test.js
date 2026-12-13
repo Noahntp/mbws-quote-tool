@@ -588,6 +588,17 @@ test('quét chuyên sâu & giá hợp lý: lọc điều khoản hợp đồng/3
   assert.ok(!dsB2b.custom_items.some((c) => /Hàng nhập|Ví dụ|Quy trình cũ/i.test(c.title)), 'không được tính tiền Giai đoạn 2, Ví dụ hoặc Quy trình cũ');
   assert.ok(dsB2b.custom_items.length >= 5 && dsB2b.custom_items.length <= 7, `phải gom gọn thành 5–7 phân hệ nghiệp vụ (thực tế ${dsB2b.custom_items.length})`);
   assert.ok(rB2b.preview.price_net >= 30000000 && rB2b.preview.price_net <= 65000000, `báo giá hệ thống B2B 6 phân hệ phải nằm trong vùng hợp lý 30–65tr (thực tế ${rB2b.preview.price_net})`);
+
+  // Ca C: Kết nối MISA eShop = kết nối phần mềm bán hàng (Omni), không phải ERP; "đồng bộ" không bị hiểu nhầm là "bỏ"
+  const misa = await suggestFromDocument(catalog, { text: 'Đồng bộ sản phẩm, tồn kho, đơn hàng 2 chiều với phần mềm MISA eShop qua API, giỏ hàng, 200 sản phẩm', filename: 'misa.txt' });
+  const mBy = Object.fromEntries(misa.items.map((x) => [x.feature, x]));
+  assert.equal(mBy.OMNI_SYNC?.wanted, true, 'MISA eShop phải tính là kết nối Omni');
+  assert.equal(mBy.ERP_INTEGRATION, undefined, 'MISA eShop không được tính nhầm thành ERP (HERO 8)');
+  assert.equal(mBy.PRODUCT_CATALOG?.wanted, true, '"Đồng bộ sản phẩm" không phải "bỏ sản phẩm"');
+  assert.ok(misa.open_questions.some((q) => /MISA eShop/.test(q)), 'phải tạo câu hỏi xác nhận connector MISA eShop');
+  const noMisa = await suggestFromDocument(catalog, { text: 'Web bán hàng, giỏ hàng. Không cần tích hợp MISA eShop', filename: 'x.txt' });
+  assert.equal(noMisa.items.find((x) => x.feature === 'OMNI_SYNC')?.wanted, false);
+  assert.ok(!noMisa.open_questions.some((q) => /MISA eShop/.test(q)));
   const b2bMatched = new Set(rB2b.analysis.items.filter((x) => x.wanted).map((x) => x.feature));
   for (const expectedBasic of ['SEARCH', 'FILTER', 'RESPONSIVE', 'SEO', 'SSL_BACKUP', 'PAGE_SPEED', 'GSC_INDEX', 'CONTACT_FORM', 'PHONE_CALL']) {
     assert.ok(b2bMatched.has(expectedBasic), `Tài liệu hệ thống hãng tàu phải có đủ tính năng cơ bản & lọc/tra cứu: ${expectedBasic}`);
