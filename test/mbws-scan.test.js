@@ -191,3 +191,32 @@ test('giá theo web mẫu = đúng giá gói matbao.ws ("chi phí trọn gói");
   q = await api(`/api/projects/${id}/quick`);
   assert.ok(q.current.price > 5000000 && q.extra > 0, `phải tính phát sinh: ${q.current.package} ${q.current.price} (+${q.extra})`);
 });
+
+test('web bán hàng mà không đếm được sản phẩm (sàn lớn chặn máy quét) → báo "không đếm được" kèm lý do, không im lặng coi là 0', async () => {
+  const scan = (site, mbws) => ({
+    ok: true, input: `${site}/`, robots: { status: 'found', disallowed: 88 }, sitemap: { status: 'not_found' }, coverage: { discovered: 528, estimated_urls: 528 },
+    discovered: [`${site}/`], templates: [{ template: 'home', kind: 'home', url_count: 1 }],
+    metrics: { pages: 20, max_elements: 4000, max_nav_links: 300, max_languages: 0, framework: null },
+    pages: [
+      { url: `${site}/`, template: 'home', captured_at: new Date().toISOString(), features: [{ feature: 'CART', detail: 'Giỏ hàng', verification: 'observed' }] },
+      { url: `${site}/help`, template: 'other:d1', error: 'HTTP 403' },
+    ],
+    mbws,
+  });
+  const run1 = async (site, mbws) => {
+    const { id } = await api('/api/projects', 'POST', { ref_urls: [site] });
+    const runId = (await api(`/api/projects/${id}`)).runs[0].id;
+    await run("UPDATE job_queue SET status='done' WHERE run_id=?", runId);
+    await ingest({ id: runId, project_id: id, url: `${site}/` }, scan(site, mbws));
+    return { id, q: await api(`/api/projects/${id}/quick`) };
+  };
+  const { id, q } = await run1('https://san-lon.com', null);
+  assert.match(q.volumes.products_unknown, /robots\.txt cấm máy quét 88 đường dẫn/);
+  assert.match(q.volumes.products_unknown, /không có sitemap/);
+  assert.match(q.volumes.products_unknown, /1\/2 trang từ chối/);
+  const note = await one("SELECT detail FROM evidence WHERE project_id=? AND kind='note' AND detail LIKE 'Không đếm được số sản phẩm%'", id);
+  assert.ok(note, 'phải ghi chú cho sale');
+  // matbao.ws đếm được → không báo
+  const ok = await run1('https://san-co-so.com', parseMbwsItem({ isExactScan: true, products: 1200, posts: 50, uxLevelNum: 3, sitemapLevelNum: 3, hostingGb: 5 }));
+  assert.equal(ok.q.volumes.products_unknown, undefined);
+});

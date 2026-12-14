@@ -393,6 +393,23 @@ export async function ingest(job, res) {
       if (exact.storage?.gb) quantities.HOSTING_STORAGE = exact.storage.gb;
       volumes = { ...volumes, products: exact.products || volumes.products, posts: exact.posts || volumes.posts, storage: exact.storage || storage, exact: true };
     }
+    // Web có bán hàng (thấy rõ giỏ hàng / danh mục sản phẩm) mà không đếm được sản phẩm nào — thường là sàn TMĐT lớn
+    // (amazon, shopee…) chặn máy quét, không có sitemap. Báo rõ "không đếm được" thay vì im lặng coi như 0 sản phẩm.
+    const sellsProducts = ['CART', 'PRODUCT_CATALOG'].some((f) => featureEv[f]?.best === 'observed');
+    if (res.ok && sellsProducts && !(volumes.products > 0) && !quantities.DATA_PRODUCTS) {
+      const pages = res.pages || [];
+      const refused = pages.filter((p) => p.error || p.blocked).length;
+      const why = [
+        (res.robots?.disallowed || 0) > 0 && `robots.txt cấm máy quét ${n0(res.robots.disallowed)} đường dẫn`,
+        res.sitemap?.status !== 'found' && 'không có sitemap công khai',
+        refused > 0 && `${refused}/${pages.length} trang từ chối máy quét`,
+        'không đọc được trang chi tiết sản phẩm nào',
+        !mb && 'matbao.ws cũng không xác định được',
+      ].filter(Boolean).join(', ');
+      volumes.products_unknown = why;
+      await addEv({ url: res.input, kind: 'note', verification: 'unverified',
+        detail: `Không đếm được số sản phẩm: ${why}. Web lớn / sàn TMĐT thường chặn máy quét — nhập số sản phẩm khách cần ở ô "Quy mô sản phẩm" (hoặc thử "Đếm chính xác toàn bộ web").` });
+    }
 
     // Độ phức tạp web mẫu → mức may đo M1–M8 (quyết định gói tối thiểu và vị trí giá trong khoảng của gói)
     // Chỉ dùng bảng tiêu chí công khai (quy mô, độ dày giao diện, menu, ngôn ngữ, nền tảng) — tính năng đã tính qua gói, không cộng lại.

@@ -964,6 +964,9 @@ function scopeGridHtml(P, pkg) {
   const units = qtyOf('DATA_PRODUCTS') + qtyOf('DATA_POSTS');
   // "Đếm chính xác toàn bộ web" đặt ngay dưới các ô số lượng nó đếm (mỗi trang chỉ 1 khung #deepBox để cập nhật tiến độ)
   const deep = deepHtml(P);
+  // web bán hàng mà bộ quét / matbao.ws không đếm được sản phẩm (sàn TMĐT lớn chặn máy quét) → nhắc sale nhập tay
+  const V = S.quick?.volumes || P.project?.pricing?.volumes;
+  const prodUnknown = V?.products_unknown && !on('DATA_PRODUCTS') ? V.products_unknown : null;
   const unitsCap = String(pkg?.news_units || '').replace(/\s*đơn vị tin\s*$/i, '');
   const unitsText = /\+$/.test(unitsCap) ? `${units ? `${num(units, 0)} ` : ''}đơn vị tin (không giới hạn)` : `${units ? `${num(units, 0)} / ` : '≤ '}${esc(unitsCap)} đơn vị tin`;
   const unitsHint = unitsCap ? `<div class="scope-meta" title="Sản phẩm + bài viết dùng chung hạn mức ${esc(pkg.news_units)} của gói ${esc(pkg.code)} (như matbao.ws)">Gói ${esc(pkg.code)}: ${unitsText}</div>` : '';
@@ -994,10 +997,11 @@ function scopeGridHtml(P, pkg) {
       <div class="scope-field">
         <div class="scope-field-lbl"><span>4. Quy mô sản phẩm</span>${overTag('DATA_PRODUCTS')}</div>
         <div class="scope-input-row">
-          <input type="number" min="0" data-qqty="DATA_PRODUCTS" value="${on('DATA_PRODUCTS') ? esc(reqBy.DATA_PRODUCTS.quantity ?? '') : ''}" placeholder="0" ${edit ? '' : 'disabled'}>
+          <input type="number" min="0" data-qqty="DATA_PRODUCTS" value="${on('DATA_PRODUCTS') ? esc(reqBy.DATA_PRODUCTS.quantity ?? '') : ''}" placeholder="${prodUnknown ? 'Nhập số SP' : '0'}" ${prodUnknown ? 'style="border-color:var(--warning)"' : ''} ${edit ? '' : 'disabled'}>
           <span class="scope-unit">SP</span>
         </div>
-        ${unitsHint || (pkg?.products ? `<div class="scope-meta" title="Định mức của gói ${esc(pkg.code)}">Gói ${esc(pkg.code)}: ${esc(pkg.products)}</div>` : '')}
+        ${prodUnknown ? `<div class="scope-meta" style="color:var(--warning);font-weight:600" title="${esc(prodUnknown)}">⚠ Không đếm được — nhập số SP của khách</div>`
+          : unitsHint || (pkg?.products ? `<div class="scope-meta" title="Định mức của gói ${esc(pkg.code)}">Gói ${esc(pkg.code)}: ${esc(pkg.products)}</div>` : '')}
       </div>
       <div class="scope-field">
         <div class="scope-field-lbl"><span>5. Số bài viết SEO</span>${overTag('DATA_POSTS')}</div>
@@ -2400,13 +2404,14 @@ function objectiveVolumesPanelHtml(P, pkg, reqBy, { compact = false } = {}) {
   const a = V?.exact ? '' : '~';
   const prodCard = buildMetric({
     label: 'Sản phẩm / Dịch vụ',
-    mainVal: V ? `${a}${num(V.products, 0)} SP` : (prodApplied != null ? `${num(prodApplied, 0)} SP` : esc(pkg?.products || '—')),
-    mainSub: V
+    mainVal: V?.products_unknown && prodApplied == null ? 'Không đếm được' : V ? `${a}${num(V.products, 0)} SP` : (prodApplied != null ? `${num(prodApplied, 0)} SP` : esc(pkg?.products || '—')),
+    mainSub: V?.products_unknown && prodApplied == null ? `Web mẫu chặn máy quét — nhập số SP ở ô phía trên. ${esc(V.products_unknown)}`
+      : V
       ? (V.exact ? 'Số đếm thực tế trên web mẫu' : V.source === 'matbao.ws' ? 'Số đo khách quan (theo matbao.ws)' : 'Ước lượng từ cấu trúc web mẫu')
       : (prodApplied != null ? 'Theo số lượng khách khai báo' : `Định mức sẵn trong gói ${pkg?.code || ''}`),
     capText: pkg?.products || '—',
     appliedVal: prodVal,
-    capNum: prodCap,
+    capNum: V?.products_unknown && prodApplied == null ? null : prodCap, // chưa biết số SP → không gắn nhãn "Trong gói"
     rows: [
       ['Đang tính báo giá', prodApplied != null ? `<b>${num(prodApplied, 0)} SP</b>` : '<span class="muted">Theo mặc định gói</span>'],
       V?.source === 'matbao.ws' && V?.own?.products != null && !V.exact ? ['Công cụ tự đo', `~${num(V.own.products, 0)} SP`] : null,
