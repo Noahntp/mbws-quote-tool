@@ -382,9 +382,10 @@ test('quét chi tiết file & phân tích độ phức tạp 6 tiêu chí: phân
   assert.match(rSimple.preview.package_code, /^ZERO/, 'tài liệu M1 không yêu cầu may đo riêng mặc định dùng gói ZERO tiết kiệm');
 
   const qSimple = await (await fetch(`${base}/api/projects/${rSimple.id}/quick`, { headers: { 'x-user-id': '1' } })).json();
-  assert.ok(qSimple.options, 'phải mở 2 thẻ phương án Tiết kiệm (ZERO) vs May đo (HERO)');
+  assert.ok(qSimple.options, 'phải mở 2 thẻ phương án: giao diện dựng sẵn vs theo mức giao diện của web mẫu');
   assert.equal(qSimple.options.mode, 'economy');
-  assert.match(qSimple.options.match.package, /^HERO/);
+  // luật matbao.ws (14/12/2026): giao diện M2 chỉ cần tối thiểu ZERO 3, không ép lên dòng HERO
+  assert.equal(qSimple.options.match.package, 'ZERO 3');
 
   // 2. Tài liệu đặc tả hệ thống B2B / ERP / 3D / Đa quốc gia / Chịu tải cao → M8 Enterprise, bóc tách từng phân hệ & cảnh báo rủi ro
   const enterpriseXlsx = makeXlsxBuffer([

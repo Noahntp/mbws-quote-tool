@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { coverage, findPackage, featureTiers, recommendPackages, buildAutoLines } from '../server/estimate.js';
+import { coverage, findPackage, featureTiers, recommendPackages, buildAutoLines, matbaoMinPackage } from '../server/estimate.js';
 
 const catalog = JSON.parse(fs.readFileSync(new URL('../data/catalog.json', import.meta.url)));
 const packages = JSON.parse(fs.readFileSync(new URL('../data/packages.json', import.meta.url)));
@@ -44,13 +44,41 @@ test('vượt số sản phẩm của gói → mua thêm 500.000 ₫ / 20 sản 
   assert.equal(c.addons[0].qty, 2); // ZERO 1 cho 30 SP, vượt 40 → 2 × 20
 });
 
-test('làm giống web mẫu cần dòng HERO đủ mức may đo; ZERO (giao diện dựng sẵn) chỉ cho phương án tiết kiệm', () => {
-  assert.equal(cov('ZERO 1', 'DESIGN_LEVEL', 3), 'not_included');
-  assert.equal(cov('ZERO 6', 'DESIGN_LEVEL', 3), 'not_included'); // ZERO 6 cũng M3 nhưng là giao diện dựng sẵn
+test('mức giao diện M theo bảng tiêu chí gói (trùng bảng "M → gói tối thiểu" của matbao.ws): ZERO 1–2 M1, ZERO 3–5 M2, ZERO 6–8 M3', () => {
+  assert.equal(cov('ZERO 1', 'DESIGN_LEVEL', 1), 'included');
+  assert.equal(cov('ZERO 1', 'DESIGN_LEVEL', 2), 'not_included');
+  assert.equal(cov('ZERO 3', 'DESIGN_LEVEL', 2), 'included');
+  assert.equal(cov('ZERO 6', 'DESIGN_LEVEL', 3), 'included');
+  assert.equal(cov('ZERO 8', 'DESIGN_LEVEL', 4), 'not_included');
   assert.equal(cov('HERO 1', 'DESIGN_LEVEL', 3), 'included');
   assert.equal(cov('HERO 1', 'DESIGN_LEVEL', 4), 'not_included');
   assert.equal(cov('HERO 4', 'DESIGN_LEVEL', 4), 'included');
 });
+
+test('gói tối thiểu đúng cách chọn gói của matbao.ws: đơn vị tin (SP + bài) rồi nâng theo M, S, hosting', () => {
+  const req = (o) => Object.entries(o).map(([feature, quantity], i) => ({ id: i + 1, feature, quantity, decision: 'include' }));
+  const S = (s) => catalog.sitemap_capacity[String(s)]; // mức S của matbao.ws → số mẫu trang công cụ dùng
+  // số API matbao.ws trả về ngày 14/12/2026
+  assert.equal(matbaoMinPackage(catalog, packages, req({ DATA_PRODUCTS: 5966, DATA_POSTS: 3214, DESIGN_LEVEL: 2, PAGES: S(6), HOSTING_STORAGE: 20 })).code, 'HERO 8'); // phutungotovietnam: 9.180 đơn vị tin
+  const happy = matbaoMinPackage(catalog, packages, req({ DATA_PRODUCTS: 10, DATA_POSTS: 20, DESIGN_LEVEL: 5, PAGES: S(1), HOSTING_STORAGE: 1 }));
+  assert.equal(happy.code, 'HERO 5'); assert.match(happy.note, /giao diện M5/); // happyrice: M5 → tối thiểu HERO 5
+  const inox = matbaoMinPackage(catalog, packages, req({ DATA_PRODUCTS: 10, DATA_POSTS: 325, DESIGN_LEVEL: 2, PAGES: S(3), HOSTING_STORAGE: 1.5 }));
+  assert.equal(inox.code, 'ZERO 6'); assert.match(inox.note, /bố cục S3/); // inoxkienan: 335 đơn vị tin (ZERO 4) nhưng S3 → ZERO 6
+  assert.equal(matbaoMinPackage(catalog, packages, req({ DATA_PRODUCTS: 100, DATA_POSTS: 900 })).code, 'HERO 1'); // 1.000 ≤ 1.100 đơn vị tin
+  assert.equal(matbaoMinPackage(catalog, packages, req({ HOSTING_STORAGE: 5 })).code, 'HERO 2'); // mốc 5 GB
+  assert.equal(matbaoMinPackage(catalog, packages, []), null);
+});
+
+test('sản phẩm + bài viết dùng chung hạn mức "đơn vị tin" của gói như matbao.ws', async () => {
+  const { applyPackage } = await import('../server/estimate.js');
+  const z6 = findPackage(packages, 'ZERO 6'); // 180 SP / 400 bài nhưng ∑ 580 đơn vị tin
+  const reqs = req2({ DATA_PRODUCTS: 200, DATA_POSTS: 150 });
+  assert.deepEqual(applyPackage(catalog, packages, z6, [], reqs).addons, []); // 350 ≤ 580 → không mua thêm SP
+  assert.equal(coverage(catalog, packages, z6, feature('DATA_PRODUCTS'), 200).status, 'paid_addon'); // không biết tổng → đếm riêng như cũ
+  const over = applyPackage(catalog, packages, z6, [], req2({ DATA_PRODUCTS: 400, DATA_POSTS: 300 })); // 700 > 580
+  assert.ok(over.addons.some((a) => a.code === 'ADD_PRODUCTS_20'));
+});
+const req2 = (o) => Object.entries(o).map(([feature, quantity], i) => ({ id: i + 1, code: 'R' + i, feature, quantity, decision: 'include' }));
 
 test('ô có điều kiện "✕ (mặc định không có) ✓ (khi DN mở TK BIDV)" → mặc định không có trong gói', () => {
   const pk = structuredClone(packages);
@@ -64,7 +92,8 @@ test('ô có điều kiện "✕ (mặc định không có) ✓ (khi DN mở TK 
 });
 
 // Giá thật khi ký (bảng giá cũ 11/2026): happyrice ≈ 7,11 tr (HERO 1 lúc đó 7 tr), drinkwana ≈ 18 tr.
-test('2 web mẫu: happyrice (bán hàng, 1 ngôn ngữ) ra đúng gói HERO 1; drinkwana (song ngữ, landing đăng ký đối tác) có phần dựng tiếng Anh', () => {
+// Từ 14/12/2026 chọn gói theo đúng cách của matbao.ws: happyrice 7 mẫu trang → S2 → ZERO 3.
+test('2 web mẫu: happyrice (bán hàng, 1 ngôn ngữ, 7 mẫu trang) ra ZERO 3 như matbao.ws; drinkwana (song ngữ, landing đăng ký đối tác) có phần dựng tiếng Anh', () => {
   const rates = { PM: 200000, DESIGN: 200000, FE: 200000, BE: 200000, DATA: 150000, QA: 150000 };
   const policy = { target_margin_pct: 30, min_margin_pct: 25, rounding_step: 1000, package_cost_pct: 60 };
   const quote = (feats) => {
@@ -74,12 +103,14 @@ test('2 web mẫu: happyrice (bán hàng, 1 ngôn ngữ) ra đúng gói HERO 1; 
   };
   const common = [['SEARCH', 1], ['CONTACT_FORM', 1], ['PHONE_CALL', 1], ['SOCIAL', 1], ['BLOG', 1], ['PRODUCT_CATALOG', 1], ['FILTER', 1], ['MAP', 1], ['DESIGN_LEVEL', 1]];
   const happy = quote([...common, ['CART', 1], ['CHAT_ZALO', 1], ['MEMBER_LOGIN', 1], ['PAGES', 7], ['DATA_PRODUCTS', 6], ['DATA_POSTS', 8]]);
-  assert.equal(happy.code, 'HERO 1'); assert.equal(happy.price_list, listed('HERO 1').min);
+  assert.equal(happy.code, 'ZERO 3'); assert.equal(happy.price_list, listed('ZERO 3').min);
   const wana = quote([...common, ['MULTILANG', 1], ['ANALYTICS', 1], ['LANDING', 1], ['PAGES', 8], ['DATA_PRODUCTS', 13]]);
-  // drinkwana 18 tr là hợp đồng làm riêng (phụ lục: dựng lại 5 giao diện + 8 tính năng phát sinh + gói ngôn ngữ), không phải gói HERO;
-  // theo bảng gói, máy ra ~11–14 tr; phần còn lại do sale nâng "Mức áp dụng" / thêm hạng mục
-  assert.ok(wana.price_list >= 10000000 && wana.price_list <= 18000000, `drinkwana ${wana.code} ${wana.price_list}`);
-  assert.ok(wana.addons.some((a) => a.code === 'ADD_LANGUAGE'), 'phải tính phần dựng nội dung tiếng Anh');
+  // drinkwana 18 tr là hợp đồng làm riêng (phụ lục: dựng lại 5 giao diện + 8 tính năng phát sinh + gói ngôn ngữ), không phải gói HERO.
+  // Theo cách chọn gói của matbao.ws: 8 mẫu trang → S3 → ZERO 6 (matbao.ws không có luật gói riêng cho đa ngôn ngữ);
+  // dòng ZERO chỉ có tiếng Việt → phần đa ngôn ngữ & landing tính làm thêm ngoài gói.
+  assert.equal(wana.code, 'ZERO 6', `drinkwana ${wana.code} ${wana.price_list}`);
+  assert.ok(wana.price_list > listed('ZERO 6').min, 'phải cộng phần làm thêm');
+  assert.ok(wana.extra_lines.some((l) => /đa ngôn ngữ/i.test(l)), 'phải tính phần dựng tiếng Anh');
 });
 
 test('dung lượng hosting: gói gồm sẵn GB, vượt thì mua thêm theo GB; "Theo dự án" theo mốc matbao.ws (HERO 6/7/8 = 10/15/20 GB)', async () => {
@@ -120,15 +151,17 @@ test('mẫu trang vượt sức chứa: mua thêm ít theo đơn giá mẫu củ
   assert.equal(coverage(catalog, packages, findPackage(packages, 'HERO 1'), pg, 10).status, 'included'); // phụ lục HERO 1: trang chủ + 5–7 trang con + blog
 });
 
-test('đúng hợp đồng inoxkienan.com (S04359): gói HERO 1 (lúc ký 7.000.000 ₫), giá niêm yết của gói, không phát sinh', () => {
+// Hợp đồng thật S04359 ký HERO 1 – 7 tr (bảng giá cũ). Theo cách chọn gói của matbao.ws (14/12/2026): 9 mẫu trang → S3 → ZERO 6,
+// 200 SP + 150 bài = 350 đơn vị tin nằm trong 580 của ZERO 6 → không phát sinh.
+test('hợp đồng inoxkienan.com (S04359): theo cách chọn gói của matbao.ws ra ZERO 6, giá niêm yết, không phát sinh', () => {
   const rates = { PM: 200000, DESIGN: 200000, FE: 200000, BE: 200000, DATA: 150000, QA: 150000 };
   const policy = { target_margin_pct: 30, min_margin_pct: 25, rounding_step: 1000, package_cost_pct: 60 };
   // số đo khi quét inoxkienan.com (sau khi nhận đúng đường dẫn -Sp.html / -tt.html / phân trang): 9 mẫu trang
   const feats = [['CART', 1], ['CHAT_ZALO', 1], ['PHONE_CALL', 1], ['MAP', 1], ['SOCIAL', 1], ['BLOG', 1], ['CONTACT_FORM', 1], ['PRODUCT_CATALOG', 1], ['PAGES', 9], ['DATA_PRODUCTS', 200], ['DATA_POSTS', 150], ['HOSTING_STORAGE', 1], ['DESIGN_LEVEL', 1]];
   const reqs = feats.map(([feature, quantity], i) => ({ id: i + 1, code: 'R' + i, feature, quantity, decision: 'include' }));
   const best = recommendPackages(catalog, packages, { requirements: reqs, lines: buildAutoLines(catalog, reqs), rates, policy, priceHint: { level: 1, fraction: 0.5 } }).best;
-  assert.equal(best.code, 'HERO 1');
-  assert.equal(best.price_list, listed('HERO 1').min);
+  assert.equal(best.code, 'ZERO 6');
+  assert.equal(best.price_list, listed('ZERO 6').min);
   assert.equal(best.addons.length, 0);
 });
 
@@ -138,9 +171,10 @@ test('gói rẻ nhất phải làm thêm ngoài gói → nếu gói cao hơn g�
   const reqs = feats.map(([feature, quantity], i) => ({ id: i + 1, code: 'R' + i, feature, quantity, decision: 'include' }));
   const run = (tol) => recommendPackages(catalog, packages, { requirements: reqs, lines: buildAutoLines(catalog, reqs), rates, policy: { target_margin_pct: 30, min_margin_pct: 25, rounding_step: 1000, package_cost_pct: 60, package_upgrade_tolerance_pct: tol }, priceHint: { level: 1, fraction: 0 } }).best;
   const cheapest = run(0);
-  assert.equal(cheapest.code, 'HERO 1'); // landing làm ngoài gói theo giờ công
+  assert.equal(cheapest.code, 'ZERO 6'); // 8 mẫu trang → S3 → tối thiểu ZERO 6 (luật matbao.ws); landing làm ngoài gói theo giờ công
   assert.ok(cheapest.extra_lines.length > 0);
-  const whole = run(100); // ngưỡng rộng → chọn gói gồm trọn landing
+  assert.equal(run(100).code, 'ZERO 6'); // HERO 3 đắt hơn ~124% → ngoài ngưỡng 100%
+  const whole = run(150); // ngưỡng đủ rộng → chọn gói gồm trọn landing
   assert.equal(whole.code, 'HERO 3');
   assert.equal(whole.extra_lines.length, 0);
   assert.match(whole.upgrade_reason, /gồm trọn phạm vi/);

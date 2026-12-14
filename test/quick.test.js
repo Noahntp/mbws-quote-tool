@@ -88,17 +88,20 @@ test('quét không nhận ra tính năng nào: không có giá gốc ảo, mục
   assert.ok(q.marginal.SEARCH.delta > 0);
 });
 
-test('dung lượng hosting vượt gói → cộng phí mua thêm GB (giá theo chính sách)', async () => {
+test('dung lượng hosting: tự chọn gói đủ GB theo mốc matbao.ws; sale chọn tay gói nhỏ hơn thì cộng phí mua thêm GB', async () => {
   const { json: { id } } = await api('/api/projects', 'POST', { brief: 'web giới thiệu, form liên hệ' });
   const meta = (await api('/api/meta')).json;
   assert.equal(meta.packages.addons.find((a) => a.code === 'ADD_HOSTING_1GB')?.price, 500000);
   await api(`/api/projects/${id}/quick-feature`, 'POST', { feature: 'CONTACT_FORM', include: true });
-  const before = (await api(`/api/projects/${id}`)).json.preview;
   await api(`/api/projects/${id}/quick-feature`, 'POST', { feature: 'HOSTING_STORAGE', include: true, quantity: 20 });
-  const after = (await api(`/api/projects/${id}`)).json.preview;
-  const ad = (after.addons || []).find((a) => a.code === 'ADD_HOSTING_1GB');
-  assert.ok(ad && ad.qty > 0, 'phải có add-on hosting');
-  assert.ok(Number(after.price_net) > Number(before.price_net));
+  let P = (await api(`/api/projects/${id}`)).json;
+  assert.equal(P.meta.auto_package, 'HERO 8'); // matbao.ws: 20 GB → mốc hosting của HERO 8, không mua thêm
+  assert.ok(!(P.preview.addons || []).some((a) => a.code === 'ADD_HOSTING_1GB'));
+  // sale chọn tay HERO 5 (8 GB) → mua thêm 12 GB theo đơn giá chính sách
+  await api(`/api/projects/${id}`, 'PUT', { pricing: { package_code: 'HERO 5' }, rev: P.project.rev });
+  P = (await api(`/api/projects/${id}`)).json;
+  const ad = (P.preview.addons || []).find((a) => a.code === 'ADD_HOSTING_1GB');
+  assert.equal(ad?.qty, 12, 'gói 8 GB, cần 20 GB → mua thêm 12 GB');
 });
 
 test('đo lường minh bạch: bảng tiêu chí, sale chỉnh được, hai phương án giá, in kèm báo giá', async () => {

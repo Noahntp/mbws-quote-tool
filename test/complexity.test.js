@@ -72,11 +72,12 @@ const quote = (feats, a) => {
 
 const listed = (code) => findPackage(packages, code).pkg.price; // giá niêm yết {min, max}
 
-test('happyrice.vn (web bán gạo 40 trang) ra gói may đo thấp nhất HERO 1, không bị đẩy lên HERO 3–4', () => {
+test('happyrice.vn (web bán gạo 40 trang) ra đúng gói tối thiểu theo cách chọn của matbao.ws, không bị đẩy lên HERO', () => {
+  // 8 mẫu trang → bố cục S3 → tối thiểu ZERO 6; giao diện ≤ M3 vẫn nằm trong ZERO 6 (luật matbao.ws, 14/12/2026)
   const feats = [['CART', 1], ['SEARCH', 1], ['CONTACT_FORM', 1], ['CHAT_ZALO', 1], ['PHONE_CALL', 1], ['SOCIAL', 1], ['MEMBER_LOGIN', 1], ['BLOG', 1], ['PRODUCT_CATALOG', 1], ['FILTER', 1], ['MAP', 1], ['PAGES', 8]];
   const best = quote(feats, lv('happyrice.vn'));
-  assert.equal(best.code, 'HERO 1', `happyrice ${best.code} ${best.price_list}`);
-  assert.ok(best.price_list < listed('HERO 2').min, `happyrice ${best.code} ${best.price_list}`);
+  assert.equal(best.code, 'ZERO 6', `happyrice ${best.code} ${best.price_list}`);
+  assert.ok(best.price_list < listed('HERO 1').min, `happyrice ${best.code} ${best.price_list}`);
 });
 
 test('giá trong khoảng của gói nghiêng về phía thấp; Enterprise lấy mức cao nhất', () => {
