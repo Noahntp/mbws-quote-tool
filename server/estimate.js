@@ -284,6 +284,16 @@ export function coverage(catalog, packagesData, ctx, feature, qty, opts = {}) {
  * Gắn cờ billing cho từng dòng theo gói đã chọn; tách dòng mẫu trang khi vượt sức chứa gói.
  * Dòng có billing_override giữ nguyên lựa chọn tay.
  */
+// Ô số lượng / mức thiết kế: quyết định CHỌN GÓI (luật matbao.ws), không được "gồm trọn" bỏ qua
+const SCOPE_QTY = new Set(['PAGES', 'DATA_PRODUCTS', 'DATA_POSTS', 'HOSTING_STORAGE', 'DESIGN_LEVEL']);
+/**
+ * Tính năng THẤY RÕ trên web mẫu (source_kind 'observed') gồm trọn trong giá gói, giống "Chi phí trọn gói" của matbao.ws:
+ * báo giá theo web mẫu = đúng giá niêm yết của gói matbao.ws chọn, không cộng add-on / giờ công cho các mục này.
+ * Mục sale thêm sau (client) hoặc đọc từ mô tả vẫn tính phát sinh như cũ.
+ */
+export const absorbedByPackage = (r) => r?.source_kind === 'observed' && !!r.feature && !SCOPE_QTY.has(r.feature);
+const ABSORBED_NOTE = 'Có trên web mẫu — gồm trọn trong giá gói (như báo giá matbao.ws)';
+
 export function applyPackage(catalog, packagesData, ctx, lines, requirements) {
   const reqById = Object.fromEntries(requirements.map((r) => [r.id, r]));
   // tổng đơn vị tin (SP + bài viết) — matbao.ws tính chung một hạn mức cho cả hai
@@ -297,6 +307,11 @@ export function applyPackage(catalog, packagesData, ctx, lines, requirements) {
     const f = featureByCode(catalog, l.feature);
     const r = reqById[l.requirement_id];
     const q = Number(r?.quantity ?? f.default_qty ?? 1);
+    if (absorbedByPackage(r)) {
+      cov[l.feature + ':' + l.requirement_id] ||= { status: 'included', absorbed: true, note: ABSORBED_NOTE };
+      out.push({ ...l, billing: 'package', coverage_note: ABSORBED_NOTE });
+      continue;
+    }
     if (!cov[l.feature + ':' + l.requirement_id]) {
       cov[l.feature + ':' + l.requirement_id] = coverage(catalog, packagesData, ctx, f, q, covOpts);
       for (const a of cov[l.feature + ':' + l.requirement_id].addons || []) addons.push({ ...a, reason: `${r?.code || ''} ${f.title}` });
@@ -313,6 +328,7 @@ export function applyPackage(catalog, packagesData, ctx, lines, requirements) {
     if (r.decision !== 'include' || !r.feature || cov[r.feature + ':' + r.id]) continue;
     const f = featureByCode(catalog, r.feature);
     if (!f) continue;
+    if (absorbedByPackage(r)) { cov[r.feature + ':' + r.id] = { status: 'included', absorbed: true, note: ABSORBED_NOTE }; continue; }
     const c = coverage(catalog, packagesData, ctx, f, Number(r.quantity ?? f.default_qty ?? 1), covOpts);
     cov[r.feature + ':' + r.id] = c;
     for (const a of c.addons || []) addons.push({ ...a, reason: `${r.code || ''} ${f.title}` });

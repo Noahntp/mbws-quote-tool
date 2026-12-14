@@ -162,3 +162,32 @@ test('web nhỏ mà API matbao.ws trả M5/S5 → HERO 5 (21 tr) đúng như mat
   assert.equal(quick.current.package, 'HERO 5'); // M5 và S5 đều cần tối thiểu HERO 5
   assert.equal(quick.current.price, 21000000);
 });
+
+test('giá theo web mẫu = đúng giá gói matbao.ws ("chi phí trọn gói"); tính năng sale thêm sau vẫn tính phát sinh', async () => {
+  const SITE = 'https://song-ngu.vn';
+  const { id } = await api('/api/projects', 'POST', { ref_urls: [SITE] });
+  const runId = (await api(`/api/projects/${id}`)).runs[0].id;
+  await run("UPDATE job_queue SET status='done' WHERE run_id=?", runId);
+  await ingest({ id: runId, project_id: id, url: `${SITE}/` }, {
+    ok: true, input: `${SITE}/`, sitemap: { status: 'found', urls: 60 }, coverage: { discovered: 60, estimated_urls: 60 },
+    discovered: [`${SITE}/`], templates: [{ template: 'home', kind: 'home', url_count: 1 }, { template: 'product:detail', kind: 'product', url_count: 13, detected: 'product_detail' }],
+    metrics: { pages: 3, max_elements: 1500, max_nav_links: 30, max_languages: 2, framework: null },
+    pages: [{ url: `${SITE}/`, template: 'home', captured_at: new Date().toISOString(), features: [
+      { feature: 'MULTILANG', detail: 'hreflang: vi, en', verification: 'observed' }, // dòng ZERO chỉ có tiếng Việt
+      { feature: 'LANDING', detail: 'Trang landing có form đăng ký', verification: 'observed' }, // trước đây tính giờ công ngoài gói
+      { feature: 'CONTACT_FORM', detail: '1 form', verification: 'observed' },
+    ] }],
+    mbws: parseMbwsItem({ host: 'song-ngu.vn', isExactScan: true, products: 13, posts: 40, pagesCount: 8, menuItems: 6, sitemapLevelNum: 3, sitemap: 'S3 – Tiêu chuẩn', uxLevelNum: 2, uxUi: 'M2 – Cơ bản', hostingGb: 1 }),
+  });
+  let q = await api(`/api/projects/${id}/quick`);
+  assert.equal(q.current.package, 'ZERO 6'); // matbao.ws: 53 đơn vị tin → M2 (ZERO 3) → S3 (ZERO 6)
+  assert.equal(q.current.price, 5000000, 'đúng giá niêm yết ZERO 6, không cộng đa ngôn ngữ / landing của web mẫu');
+  assert.equal(q.extra, 0);
+  const P = await api(`/api/projects/${id}`);
+  assert.deepEqual(P.preview.addons || [], []);
+  assert.equal(Number(P.preview.extras_sell || 0), 0);
+  // sale thêm tính năng web mẫu không có → phát sinh
+  await api(`/api/projects/${id}/quick-feature`, 'POST', { feature: 'LOYALTY', include: true });
+  q = await api(`/api/projects/${id}/quick`);
+  assert.ok(q.current.price > 5000000 && q.extra > 0, `phải tính phát sinh: ${q.current.package} ${q.current.price} (+${q.extra})`);
+});

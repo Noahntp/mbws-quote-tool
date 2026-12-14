@@ -1695,7 +1695,9 @@ app.get('/api/projects/:id/quick', h(async (req, res) => {
   let base = null; const changes = [];
   if (baseline) {
     const bf = baseline.features || {};
-    const baseReqs = Object.entries(bf).map(([feature, quantity], i) => ({ id: -1 - i, feature, decision: 'include', quantity }));
+    // giữ nguồn của từng mục (thấy trên web mẫu / sale thêm) để giá gốc và giá hiện tại tính cùng một cách
+    const srcOf = Object.fromEntries(b.reqs.filter((r) => r.feature).map((r) => [r.feature, r.source_kind]));
+    const baseReqs = Object.entries(bf).map(([feature, quantity], i) => ({ id: -1 - i, feature, decision: 'include', quantity, source_kind: srcOf[feature] }));
     base = await simulatePrice(pid, b, baseReqs, { autoPackage: true });
     const now = Object.fromEntries(current.filter((r) => r.decision === 'include' && r.feature).map((r) => [r.feature, r.quantity]));
     for (const [f, q] of Object.entries(now)) {
