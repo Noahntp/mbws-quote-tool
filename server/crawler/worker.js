@@ -29,6 +29,19 @@ const WALL_TITLE = /captcha|just a moment|attention required|access denied|are y
 const WALL_TEXT = /captcha|verify you are human|are you a robot|unusual traffic|slide to verify|press (&|and) hold|access denied|request (was )?blocked|checking your browser|enable javascript and cookies to continue|xác minh bạn không phải|lưu lượng truy cập bất thường/i;
 // Dấu hiệu DOM đặc trưng của trang chặn (không tính reCAPTCHA trong form liên hệ thông thường)
 const WALL_MARKER_JS = () => !!document.querySelector('#px-captcha, #challenge-form, .cf-challenge, #cf-challenge-running, [id^="nc_1_"], .nc-container, #nocaptcha, iframe[src*="captcha-delivery"], iframe[src*="/punish"], #baxia-punish');
+/**
+ * Loại trang của một nhóm URL = loại xuất hiện NHIỀU NHẤT trong các trang đã đọc mẫu, khi chiếm ≥ nửa số trang đọc.
+ * (Trước đây lấy loại của trang đọc ĐẦU TIÊN: nhóm 10.589 trang sản phẩm có trang đầu là danh mục /gip/
+ * → 1/4 không đủ nửa → "không rõ loại" → không đếm sản phẩm nào.)
+ */
+export function majorityKind(kinds, sampledCount) {
+  const tally = new Map();
+  for (const k of kinds) if (k) tally.set(k, (tally.get(k) || 0) + 1);
+  let best = null; let n = 0;
+  for (const [k, c] of tally) if (c > n) { best = k; n = c; }
+  return best && n * 2 >= sampledCount ? best : null;
+}
+
 export function botWall({ url = '', title = '', text = '', marker = false }) {
   const len = text.length;
   if (WALL_URL.test(url)) return 'chuyển tới trang xác minh';
@@ -410,8 +423,7 @@ fs.mkdirSync(cfg.assetDir, { recursive: true });
   const groupsFinal = groupTemplates(allUrls);
   result.templates = groupsFinal.map((g) => {
     const sampled = result.pages.filter((p) => !p.error && classify(p.url).template === g.template);
-    const kinds = sampled.map((p) => p.page_kind).filter(Boolean);
-    const detected = kinds.length && kinds.filter((k) => k === kinds[0]).length * 2 >= sampled.length ? kinds[0] : null;
+    const detected = majorityKind(sampled.map((p) => p.page_kind), sampled.length);
     // web nhiều ngôn ngữ: số URL thuộc ngôn ngữ chính (bản dịch không tính thêm sản phẩm / bài viết / mẫu trang)
     const main_count = loc.main ? g.urls.filter((u) => localeOf(u, loc) === loc.main).length : undefined;
     return { template: g.template, kind: g.kind, url_count: g.urls.length, main_count, examples: g.urls.slice(0, 5), sampled: sampled.length, detected };

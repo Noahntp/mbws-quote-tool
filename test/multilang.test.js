@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { urlStore, localeStats, localeOf } from '../server/crawler/urls.js';
 import { measureFromScan, assessComplexity } from '../server/complexity.js';
+import { majorityKind } from '../server/crawler/worker.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbws-multilang-'));
 process.env.DATA_DIR = dir; // phải đặt trước khi nạp db.js
@@ -35,6 +36,14 @@ test('kho URL: giữ đủ số để đọc, phần vượt vẫn được đ�
   const capped = urlStore(1, 2);
   for (const k of ['a', 'b', 'c', 'd']) capped.add(k, k);
   assert.equal(capped.total, 3); // giới hạn đếm để không tràn bộ nhớ
+});
+
+test('loại nhóm URL theo đa số trang đã đọc, không theo trang đọc đầu tiên', () => {
+  // phutungotovietnam 13/12: nhóm 10.589 URL đọc 4 trang, trang đầu là danh mục /gip/ → trước đây ra "không rõ loại", 20 SP
+  assert.equal(majorityKind(['product_list', 'product_detail', 'product_detail', 'product_detail'], 4), 'product_detail');
+  assert.equal(majorityKind(['product_detail', 'product_detail'], 2), 'product_detail');
+  assert.equal(majorityKind(['product_list', 'product_detail', null], 3), null); // không loại nào đủ nửa
+  assert.equal(majorityKind([], 0), null);
 });
 
 test('ngôn ngữ chính không tiền tố + bản /en/ là bản dịch → 2 ngôn ngữ, ngôn ngữ chính là bản không tiền tố', () => {
