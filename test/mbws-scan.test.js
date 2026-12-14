@@ -88,7 +88,8 @@ test('nhận kết quả quét kèm đánh giá matbao.ws: M, S, SP, bài, GB th
   assert.equal(quick.baseline.package, 'HERO 8'); // 5.916 SP vượt HERO 7 (3.000) — giống matbao.ws
 });
 
-test('ca thật 8186.matbao.website: web kho giao diện nhỏ mà API trả S5/M4 bị hiệu chỉnh, mặc định dòng ZERO kèm lựa chọn May đo HERO', async () => {
+// 14/12/2026: chọn "khớp matbao.ws hoàn toàn" — dùng nguyên M/S của API (bỏ luật hạ M/S cho web nhỏ ngày 13/12)
+test('ca thật 8186.matbao.website: API trả S5/M4 → dùng nguyên, gói tối thiểu HERO 5 đúng như matbao.ws', async () => {
   const SITE = 'https://8186.matbao.website';
   const { id } = await api('/api/projects', 'POST', { ref_urls: [SITE] });
   const runId = (await api(`/api/projects/${id}`)).runs[0].id;
@@ -118,20 +119,17 @@ test('ca thật 8186.matbao.website: web kho giao diện nhỏ mà API trả S5/
   });
   const reqs = await all('SELECT feature, quantity, decision FROM requirements WHERE project_id=?', id);
   const by = Object.fromEntries(reqs.map((r) => [r.feature, r]));
-  assert.equal(Number(by.PAGES.quantity), 6, 'không để API S5 thổi 23 URL thành 14 mẫu trang');
-  assert.equal(Number(by.DESIGN_LEVEL.quantity), 2, 'không để API M4 thổi web M1 thành M4');
-  assert.equal(by.DESIGN_LEVEL.decision, 'exclude', 'web kho giao diện *.matbao.website mặc định dòng ZERO');
+  assert.equal(Number(by.PAGES.quantity), 14, 'S5 của matbao.ws → sức chứa 14 mẫu trang');
+  assert.equal(Number(by.DESIGN_LEVEL.quantity), 4, 'M4 của matbao.ws');
+  assert.equal(by.DESIGN_LEVEL.decision, 'include'); // 14 mẫu trang vượt sức chứa dòng ZERO → không mặc định ZERO
   const quick = await api(`/api/projects/${id}/quick`);
-  assert.equal(quick.current.package, 'ZERO 2');
-  assert.equal(quick.current.price, 2500000);
+  assert.equal(quick.current.package, 'HERO 5'); // matbao.ws: 50 đơn vị tin (ZERO 1) → M4 (HERO 4) → S5 (HERO 5)
+  assert.equal(quick.current.price, 21000000);
   assert.equal(quick.extra, 0);
-  assert.ok(quick.options && quick.options.mode === 'economy', 'vẫn hiện nút chuyển qua May đo HERO');
-  assert.equal(quick.options.economy.package, 'ZERO 2');
-  assert.equal(quick.options.match.package, 'HERO 1');
-  assert.equal(quick.options.match.price, 9000000);
+  assert.equal(quick.options, null, 'bỏ mức giao diện vẫn còn S5 → HERO 5, không có phương án ZERO rẻ hơn');
 });
 
-test('web ngoài nhỏ mà API matbao.ws trả M5/S5 vẫn được hiệu chỉnh: không nhảy lên HERO 5 (21tr), giữ HERO 1 (9tr) + tùy chọn Tiết kiệm ZERO', async () => {
+test('web nhỏ mà API matbao.ws trả M5/S5 → HERO 5 (21 tr) đúng như matbao.ws', async () => {
   const SITE = 'https://shop-nho.vn';
   const { id } = await api('/api/projects', 'POST', { ref_urls: [SITE] });
   const runId = (await api(`/api/projects/${id}`)).runs[0].id;
@@ -160,9 +158,7 @@ test('web ngoài nhỏ mà API matbao.ws trả M5/S5 vẫn được hiệu chỉ
     }),
   });
   const quick = await api(`/api/projects/${id}/quick`);
-  assert.equal(quick.current.package, 'HERO 1');
-  assert.equal(quick.current.price, 9000000);
-  assert.ok(quick.options && quick.options.mode === 'match');
-  assert.equal(quick.options.economy.package, 'ZERO 2');
-  assert.equal(quick.options.economy.price, 2500000);
+  assert.equal(quick.design_level, 5);
+  assert.equal(quick.current.package, 'HERO 5'); // M5 và S5 đều cần tối thiểu HERO 5
+  assert.equal(quick.current.price, 21000000);
 });

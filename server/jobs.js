@@ -375,18 +375,10 @@ export async function ingest(job, res) {
     if (mb?.products > 0) await fromMbws('DATA_PRODUCTS', mb.products, 'volume', `~${n0(mb.products)} sản phẩm theo matbao.ws (công cụ tự đếm ~${n0(own.products)})`);
     if (mb?.posts > 0) await fromMbws('DATA_POSTS', mb.posts, 'volume', `~${n0(mb.posts)} bài viết theo matbao.ws (công cụ tự đếm ~${n0(own.posts)})`);
     if (mb?.hosting_gb > 0) await fromMbws('HOSTING_STORAGE', mb.hosting_gb, 'storage', `~${n0(mb.hosting_gb)} GB dữ liệu theo matbao.ws${own.gb != null ? ` (công cụ dự đoán ~${n0(own.gb)} GB)` : ''}`);
-    // bố cục S quyết định gói qua sức chứa mẫu trang của cấp đó (giống ô "Bố cục (Sitemap)" trên matbao.ws)
-    // Bảo vệ chống đội gói: web thực tế nhỏ (< 200 URL, <= 300 SP, <= 500 bài) mà API trả S5–S8 vượt xa số nhóm mẫu trang đo được (hoặc không đọc được menu) → giữ số đo thực tế.
+    // bố cục S quyết định gói qua sức chứa mẫu trang của cấp đó (giống ô "Bố cục (Sitemap)" trên matbao.ws).
+    // Dùng nguyên mức S của matbao.ws (14/12/2026: chọn "khớp matbao.ws hoàn toàn", bỏ luật hạ S cho web nhỏ).
     const sCap = mb?.s ? catalog.sitemap_capacity?.[String(mb.s)] : null;
-    const isSmallCrawledSite = totalUrls > 0 && totalUrls < 200 && (mb?.products || 0) <= 300 && (mb?.posts || 0) <= 500;
-    const mbSitemapInflated = !!(sCap && isSmallCrawledSite && own.pages > 0
-      && (sCap > Math.max(own.pages + 4, 10) || (mb.menu === 0 && sCap > own.pages + 2)));
-    if (sCap && !mbSitemapInflated) {
-      await fromMbws('PAGES', sCap, 'templates', `Bố cục ${mb.s_label || 'S' + mb.s} theo matbao.ws${mb.pages ? ` (~${n0(mb.pages)} trang)` : ''} → tính ${sCap} mẫu trang theo sức chứa cấp S${mb.s}${own.pages ? `; công cụ đếm ${own.pages} nhóm mẫu trang` : ''}`);
-    } else if (sCap && mbSitemapInflated) {
-      const cappedPages = Math.min(sCap, Math.max(own.pages, 6));
-      await fromMbws('PAGES', cappedPages, 'templates', `matbao.ws trả ${mb.s_label || 'S' + mb.s}${mb.pages ? ` (~${n0(mb.pages)} trang)` : ''}, nhưng web thực tế nhỏ (${n0(totalUrls)} URL, ${own.pages} nhóm mẫu trang${mb.menu === 0 ? ', không đọc được menu' : ''}) → giữ ${cappedPages} mẫu trang để tránh đội gói`);
-    }
+    if (sCap) await fromMbws('PAGES', sCap, 'templates', `Bố cục ${mb.s_label || 'S' + mb.s} theo matbao.ws${mb.pages ? ` (~${n0(mb.pages)} trang)` : ''} → tính ${sCap} mẫu trang theo sức chứa cấp S${mb.s}${own.pages ? `; công cụ đếm ${own.pages} nhóm mẫu trang` : ''}`);
     let volumes = {
       urls: totalUrls, templates: quantities.PAGES ?? null,
       products: mb?.products > 0 ? mb.products : prodCount || 0, posts: mb?.posts > 0 ? mb.posts : postCount || 0,
@@ -415,16 +407,13 @@ export async function ingest(job, res) {
       featureEv.DESIGN_LEVEL = { codes: [code], best: 'inferred' };
       quantities.DESIGN_LEVEL = complexity.level;
     }
-    // mức giao diện M của matbao.ws thay cho bảng đo của công cụ (bảng đo vẫn giữ để sale xem / chỉnh),
-    // nhưng không để đội quá +1 bậc so với bảng đo thực tế (tránh web nhỏ M1/M2 bị API đẩy lên M4/M5 thành gói 21 triệu)
+    // mức giao diện M của matbao.ws thay cho bảng đo của công cụ (bảng đo vẫn giữ để sale xem / chỉnh).
+    // Dùng nguyên mức M của matbao.ws (14/12/2026: chọn "khớp matbao.ws hoàn toàn", bỏ luật hạ M về bảng đo + 1).
     if (mb?.m) {
-      const effectiveM = complexity ? Math.min(mb.m, Math.min(8, complexity.level + 1)) : mb.m;
-      const detail = effectiveM < mb.m
-        ? `matbao.ws trả giao diện ${mb.m_label || 'M' + mb.m}, nhưng bảng đo thực tế từ web mẫu chỉ ở mức M${complexity.level} (${complexity.score}/${complexity.max} điểm) → hiệu chỉnh về M${effectiveM} để tránh đội giá`
-        : `Giao diện ${mb.m_label || 'M' + mb.m} theo matbao.ws${complexity ? ` (bảng đo của công cụ: M${complexity.level})` : ''}`;
-      const code = await addEv({ url: res.input, kind: 'complexity', feature: 'DESIGN_LEVEL', verification: 'inferred', detail });
+      const code = await addEv({ url: res.input, kind: 'complexity', feature: 'DESIGN_LEVEL', verification: 'inferred',
+        detail: `Giao diện ${mb.m_label || 'M' + mb.m} theo matbao.ws${complexity ? ` (bảng đo của công cụ: M${complexity.level})` : ''}` });
       featureEv.DESIGN_LEVEL = { codes: [code, ...(featureEv.DESIGN_LEVEL?.codes || [])], best: 'inferred' };
-      quantities.DESIGN_LEVEL = effectiveM;
+      quantities.DESIGN_LEVEL = mb.m;
     }
 
     // Web mẫu thuộc kho giao diện dựng sẵn của Mắt Bão WS (*.matbao.website, *.mbws.vn) và toàn bộ tính năng/khối lượng nằm gọn trong dòng ZERO
