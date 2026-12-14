@@ -603,7 +603,7 @@ function renderWorkspaceInner() {
 
   let tabContent = '';
   if (S.tab === 'overview') tabContent = renderTabOverview(P, pkg, pkgCode);
-  else if (S.tab === 'discovery') tabContent = renderTabDiscovery(P);
+  else if (S.tab === 'discovery') tabContent = renderTabDiscovery(P, pkg);
   else if (S.tab === 'packages') tabContent = renderTabPackages(P, pkg, pkgCode);
   else if (S.tab === 'features') tabContent = renderTabFeatures(P, pkgCode);
   else if (S.tab === 'pricing') tabContent = renderTabPricing(P, pkg, pkgCode);
@@ -940,6 +940,83 @@ function renderPricingSidebar(P, pkg, pkgCode, running, fatal, blockingQs, owner
 // ==========================================================================
 // TAB 01 — TỔNG QUAN (Structured Executive Overview matching Reference Mockup)
 // ==========================================================================
+// Ô nhập thông số quy mô (giao diện M, bố cục S, hosting, sản phẩm, bài viết) — dùng ở Tổng quan, Gói dịch vụ, Khảo sát & Phạm vi.
+// Sửa ô nào thì gói & giá tính lại ngay (quick-feature); mỗi lúc chỉ vẽ một tab nên không trùng ô.
+function scopeGridHtml(P, pkg) {
+  const p = P.project; const cat = S.meta.catalog;
+  const reqBy = Object.fromEntries(P.requirements.map((x) => [x.feature, x]));
+  const cov = P.applied?.coverage || {};
+  const covOf = (rq) => (rq ? cov[`${rq.feature}:${rq.id}`] : null);
+  const edit = can('requirement.decide');
+  const on = (f) => reqBy[f]?.decision === 'include';
+  const qtyOf = (f) => (on(f) ? Number(reqBy[f].quantity || 0) : 0);
+  const capS = cat.sitemap_capacity || {};
+  const sLevels = Object.keys(capS).map(Number).sort((a, b) => a - b);
+  const pages = qtyOf('PAGES');
+  const sLevel = pages ? sLevels.find((s) => capS[s] >= pages) || sLevels[sLevels.length - 1] : null;
+  const mLevel = on('DESIGN_LEVEL') ? Number(reqBy.DESIGN_LEVEL.quantity) || null : null;
+  const nFeat = P.requirements.filter((x) => x.decision === 'include' && x.feature && !QTY_CODES.includes(x.feature)).length;
+  const overTag = (f) => {
+    const c = on(f) ? covOf(reqBy[f]) : null;
+    return c && c.status !== 'included' ? `<span class="chip accent" style="font-size:11px;padding:0 6px" title="${esc(c.note || '')}">Vượt gói</span>` : '';
+  };
+  // matbao.ws tính chung sản phẩm + bài viết theo "đơn vị tin" của gói → ghi hạn mức chung thay vì từng loại
+  const units = qtyOf('DATA_PRODUCTS') + qtyOf('DATA_POSTS');
+  // "Đếm chính xác toàn bộ web" đặt ngay dưới các ô số lượng nó đếm (mỗi trang chỉ 1 khung #deepBox để cập nhật tiến độ)
+  const deep = deepHtml(P);
+  const unitsCap = String(pkg?.news_units || '').replace(/\s*đơn vị tin\s*$/i, '');
+  const unitsText = /\+$/.test(unitsCap) ? `${units ? `${num(units, 0)} ` : ''}đơn vị tin (không giới hạn)` : `${units ? `${num(units, 0)} / ` : '≤ '}${esc(unitsCap)} đơn vị tin`;
+  const unitsHint = unitsCap ? `<div class="scope-meta" title="Sản phẩm + bài viết dùng chung hạn mức ${esc(pkg.news_units)} của gói ${esc(pkg.code)} (như matbao.ws)">Gói ${esc(pkg.code)}: ${unitsText}</div>` : '';
+  return `
+    <div class="scope-grid">
+      <div class="scope-field">
+        <div class="scope-field-lbl"><span>1. Giao diện UX-UI</span></div>
+        <select data-qlevel ${edit ? '' : 'disabled'}>
+          ${S.quick?.zero_disallowed ? '' : `<option value="0" ${!mLevel ? 'selected' : ''}>Dựng sẵn (Dòng ZERO)</option>`}
+          ${[1, 2, 3, 4, 5, 6, 7, 8].map((m) => `<option value="${m}" ${m === mLevel ? 'selected' : ''}>M${m} – ${LEVEL_NAME[m]}</option>`).join('')}
+        </select>
+      </div>
+      <div class="scope-field">
+        <div class="scope-field-lbl"><span>2. Bố cục (Sitemap)</span>${overTag('PAGES')}</div>
+        <select data-qsitemap ${edit ? '' : 'disabled'}>
+          ${sLevel ? '' : '<option selected disabled>— chọn —</option>'}
+          ${sLevels.map((s) => `<option value="${s}" ${s === sLevel ? 'selected' : ''}>S${s} – ${LEVEL_NAME[s]} (≤${capS[s]} mẫu)</option>`).join('')}
+        </select>
+      </div>
+      <div class="scope-field">
+        <div class="scope-field-lbl"><span>3. Hosting lưu trữ</span>${overTag('HOSTING_STORAGE')}</div>
+        <div class="scope-input-row">
+          <input type="number" min="0" step="0.5" data-qqty="HOSTING_STORAGE" value="${on('HOSTING_STORAGE') ? esc(reqBy.HOSTING_STORAGE.quantity ?? '') : ''}" placeholder="0" ${edit ? '' : 'disabled'}>
+          <span class="scope-unit">GB</span>
+        </div>
+        ${pkg?.hosting ? `<div class="scope-meta" title="Định mức của gói ${esc(pkg.code)}">Gói ${esc(pkg.code)}: ${esc(pkg.hosting)}${pkg.hosting === 'Theo dự án' && pkg.hosting_gb ? ` (${pkg.hosting_gb} GB)` : ''}</div>` : ''}
+      </div>
+      <div class="scope-field">
+        <div class="scope-field-lbl"><span>4. Quy mô sản phẩm</span>${overTag('DATA_PRODUCTS')}</div>
+        <div class="scope-input-row">
+          <input type="number" min="0" data-qqty="DATA_PRODUCTS" value="${on('DATA_PRODUCTS') ? esc(reqBy.DATA_PRODUCTS.quantity ?? '') : ''}" placeholder="0" ${edit ? '' : 'disabled'}>
+          <span class="scope-unit">SP</span>
+        </div>
+        ${unitsHint || (pkg?.products ? `<div class="scope-meta" title="Định mức của gói ${esc(pkg.code)}">Gói ${esc(pkg.code)}: ${esc(pkg.products)}</div>` : '')}
+      </div>
+      <div class="scope-field">
+        <div class="scope-field-lbl"><span>5. Số bài viết SEO</span>${overTag('DATA_POSTS')}</div>
+        <div class="scope-input-row">
+          <input type="number" min="0" data-qqty="DATA_POSTS" value="${on('DATA_POSTS') ? esc(reqBy.DATA_POSTS.quantity ?? '') : ''}" placeholder="0" ${edit ? '' : 'disabled'}>
+          <span class="scope-unit">bài</span>
+        </div>
+        ${unitsHint || (pkg?.posts ? `<div class="scope-meta" title="Định mức của gói ${esc(pkg.code)}">Gói ${esc(pkg.code)}: ${esc(pkg.posts)}</div>` : '')}
+      </div>
+      <div class="scope-field">
+        <div class="scope-field-lbl"><span>6. Tính năng nghiệp vụ</span></div>
+        <button type="button" class="scope-feat-btn" onclick="location.hash='#/p/${p.id}/features'">
+          <span>${nFeat} tính năng đã chọn</span>${ICONS.arrowRight}
+        </button>
+      </div>
+    </div>
+    ${deep ? `<div class="scope-deep" style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--border)">${deep}</div>` : ''}`;
+}
+
 function renderTabOverview(P, pkg, pkgCode) {
   const p = P.project; const r = P.preview; const cat = S.meta.catalog;
   const reqBy = Object.fromEntries(P.requirements.map((x) => [x.feature, x]));
@@ -1056,52 +1133,7 @@ function renderTabOverview(P, pkg, pkgCode) {
       </div>
     </div>` : ''}
 
-    <div class="scope-grid">
-      <div class="scope-field">
-        <div class="scope-field-lbl"><span>1. Giao diện UX-UI</span></div>
-        <select data-qlevel ${edit ? '' : 'disabled'}>
-          ${S.quick?.zero_disallowed ? '' : `<option value="0" ${!mLevel ? 'selected' : ''}>Dựng sẵn (Dòng ZERO)</option>`}
-          ${[1, 2, 3, 4, 5, 6, 7, 8].map((m) => `<option value="${m}" ${m === mLevel ? 'selected' : ''}>M${m} – ${LEVEL_NAME[m]}</option>`).join('')}
-        </select>
-      </div>
-      <div class="scope-field">
-        <div class="scope-field-lbl"><span>2. Bố cục (Sitemap)</span>${overTag('PAGES')}</div>
-        <select data-qsitemap ${edit ? '' : 'disabled'}>
-          ${sLevel ? '' : '<option selected disabled>— chọn —</option>'}
-          ${sLevels.map((s) => `<option value="${s}" ${s === sLevel ? 'selected' : ''}>S${s} – ${LEVEL_NAME[s]} (≤${capS[s]} mẫu)</option>`).join('')}
-        </select>
-      </div>
-      <div class="scope-field">
-        <div class="scope-field-lbl"><span>3. Hosting lưu trữ</span>${overTag('HOSTING_STORAGE')}</div>
-        <div class="scope-input-row">
-          <input type="number" min="0" step="0.5" data-qqty="HOSTING_STORAGE" value="${on('HOSTING_STORAGE') ? esc(reqBy.HOSTING_STORAGE.quantity ?? '') : ''}" placeholder="0" ${edit ? '' : 'disabled'}>
-          <span class="scope-unit">GB</span>
-        </div>
-        ${pkg?.hosting ? `<div class="scope-meta" title="Định mức của gói ${esc(pkg.code)}">Gói ${esc(pkg.code)}: ${esc(pkg.hosting)}${pkg.hosting === 'Theo dự án' && pkg.hosting_gb ? ` (${pkg.hosting_gb} GB)` : ''}</div>` : ''}
-      </div>
-      <div class="scope-field">
-        <div class="scope-field-lbl"><span>4. Quy mô sản phẩm</span>${overTag('DATA_PRODUCTS')}</div>
-        <div class="scope-input-row">
-          <input type="number" min="0" data-qqty="DATA_PRODUCTS" value="${on('DATA_PRODUCTS') ? esc(reqBy.DATA_PRODUCTS.quantity ?? '') : ''}" placeholder="0" ${edit ? '' : 'disabled'}>
-          <span class="scope-unit">SP</span>
-        </div>
-        ${pkg?.products ? `<div class="scope-meta" title="Định mức của gói ${esc(pkg.code)}">Gói ${esc(pkg.code)}: ${esc(pkg.products)}</div>` : ''}
-      </div>
-      <div class="scope-field">
-        <div class="scope-field-lbl"><span>5. Số bài viết SEO</span>${overTag('DATA_POSTS')}</div>
-        <div class="scope-input-row">
-          <input type="number" min="0" data-qqty="DATA_POSTS" value="${on('DATA_POSTS') ? esc(reqBy.DATA_POSTS.quantity ?? '') : ''}" placeholder="0" ${edit ? '' : 'disabled'}>
-          <span class="scope-unit">bài</span>
-        </div>
-        ${pkg?.posts ? `<div class="scope-meta" title="Định mức của gói ${esc(pkg.code)}">Gói ${esc(pkg.code)}: ${esc(pkg.posts)}</div>` : ''}
-      </div>
-      <div class="scope-field">
-        <div class="scope-field-lbl"><span>6. Tính năng nghiệp vụ</span></div>
-        <button type="button" class="scope-feat-btn" onclick="location.hash='#/p/${p.id}/features'">
-          <span>${nFeat} tính năng đã chọn</span>${ICONS.arrowRight}
-        </button>
-      </div>
-    </div>
+    ${scopeGridHtml(P, pkg)}
 
     ${objectiveVolumesPanelHtml(P, pkg, reqBy)}
   </section>
@@ -1307,7 +1339,7 @@ function nextStepCalloutHtml(P) {
 // ==========================================================================
 // TAB 02 — KHẢO SÁT & YÊU CẦU (Discovery: Docs & Brief | Website Survey | Reqs & Questions)
 // ==========================================================================
-function renderTabDiscovery(P) {
+function renderTabDiscovery(P, pkg) {
   const sub = S.sub.discovery || 'docs';
   const blockingCount = P.questions.filter((q) => q.blocking && q.status === 'open').length;
   const pendingCount = P.requirements.filter((r) => r.decision === 'pending' || r.decision === 'ask').length;
@@ -1319,6 +1351,10 @@ function renderTabDiscovery(P) {
       <button type="button" class="ws-subnav-btn ${sub === 'reqs' ? 'on' : ''}" data-act="setSub" data-tab="discovery" data-sub="reqs">Chốt yêu cầu &amp; Làm rõ${blockingCount + pendingCount ? ` (${blockingCount + pendingCount})` : ''}</button>
     </div>
   </div>
+  <section class="ds-card" style="margin-top:12px">
+    ${SectionHeader({ title: 'Thông số quy mô', subtitle: 'Số sản phẩm, bài viết, dung lượng lưu trữ… tự điền từ web mẫu / tài liệu — sửa tay theo nhu cầu khách, gói và giá tính lại ngay.' })}
+    ${scopeGridHtml(P, pkg)}
+  </section>
   ${sub === 'docs' ? renderDiscoveryDocs(P) : sub === 'survey' ? renderDiscoverySurvey(P) : renderDiscoveryReqs(P)}`;
 }
 
@@ -1549,6 +1585,10 @@ function renderTabPackages(P, pkg, pkgCode) {
   const rec = S.rec;
 
   return `
+  <section class="ds-card">
+    ${SectionHeader({ title: 'Thông số quy mô', subtitle: 'Nhập số sản phẩm, bài viết, dung lượng lưu trữ, giao diện & bố cục theo nhu cầu khách — gói và giá tính lại ngay.' })}
+    ${scopeGridHtml(P, pkg)}
+  </section>
   ${rec?.zero_hidden_reason ? `<div class="ds-callout accent">
     <span class="ds-callout-ico">${ICONS.info}</span>
     <div>
@@ -2312,7 +2352,7 @@ function objectiveVolumesPanelHtml(P, pkg, reqBy, { compact = false } = {}) {
   const on = (f) => reqBy?.[f]?.decision === 'include';
   const qtyOf = (f) => (on(f) ? Number(reqBy[f].quantity || 0) : 0);
   const hasAnyMetric = !!(V || pkg || on('DATA_PRODUCTS') || on('DATA_POSTS') || on('HOSTING_STORAGE'));
-  if (!hasAnyMetric) return deepHtml(P);
+  if (!hasAnyMetric) return ''; // nút "Đếm chính xác" nằm trong khối Thông số quy mô
 
   const prodApplied = on('DATA_PRODUCTS') ? qtyOf('DATA_PRODUCTS') : null;
   const postApplied = on('DATA_POSTS') ? qtyOf('DATA_POSTS') : null;
@@ -2409,7 +2449,6 @@ function objectiveVolumesPanelHtml(P, pkg, reqBy, { compact = false } = {}) {
     ],
   });
 
-  const deepSection = deepHtml(P);
 
   return `<div class="vol-obj-box" ${compact ? 'style="margin-top:12px"' : ''}>
     <div class="vol-obj-head">
@@ -2417,9 +2456,8 @@ function objectiveVolumesPanelHtml(P, pkg, reqBy, { compact = false } = {}) {
       ${srcBadge}
     </div>
     <div class="vol-obj-grid">${prodCard}${postCard}${stCard}</div>
-    ${V || deepSection ? `<div class="vol-obj-foot">
-      ${V ? `<div class="vol-obj-how"><b>Cơ sở đo lường${V.url ? ` (${esc(domainLabel(V.url))})` : ''}:</b> ${num(V.urls, 0)} trang (${num(V.templates || 0, 0)} mẫu trang)${V.storage?.how ? ` · <b>Dung lượng:</b> ${esc(V.storage.how)}` : ''}. <span class="muted">Số liệu sale chỉnh tay ở ô phía trên sẽ được giữ nguyên khi quét lại.</span></div>` : ''}
-      ${deepSection}
+    ${V ? `<div class="vol-obj-foot">
+      <div class="vol-obj-how"><b>Cơ sở đo lường${V.url ? ` (${esc(domainLabel(V.url))})` : ''}:</b> ${num(V.urls, 0)} trang (${num(V.templates || 0, 0)} mẫu trang)${V.storage?.how ? ` · <b>Dung lượng:</b> ${esc(V.storage.how)}` : ''}. <span class="muted">Số liệu sale chỉnh tay ở ô phía trên sẽ được giữ nguyên khi quét lại.</span></div>
     </div>` : ''}
   </div>`;
 }
@@ -2433,7 +2471,7 @@ function volumesHtml(V) {
 function deepHtml(P) {
   if (!P.refs.length) return '';
   const d = P.deep;
-  const btn = (label) => (can('survey.run') ? `<button type="button" class="link small" data-act="deepScan">${label}</button>` : '');
+  const btn = (label) => (can('survey.run') ? `<button type="button" class="secondary btn-sm" data-act="deepScan" style="display:inline-flex;align-items:center;gap:6px;font-weight:600">${ICONS.search || ''}${label}</button>` : '');
   const mb = (b) => num(Number(b || 0) / 1048576, 0) + ' MB';
   let body;
   if (!d) body = `${btn('Đếm chính xác toàn bộ web')} <span class="muted">— đếm thật số sản phẩm, bài viết và dung lượng ảnh (1–30 phút)</span>`;
